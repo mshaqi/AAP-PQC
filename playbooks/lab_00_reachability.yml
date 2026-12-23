@@ -41,7 +41,7 @@
               'fix': 'Windows needs ~10 minutes after first boot; check the PQC Lab - Windows credential.'} }}
 
 - name: "REACHABILITY | F5 BIG-IP (iControl REST)"
-  hosts: bigip
+  hosts: f5_bigip
   gather_facts: false
   ignore_unreachable: true
   tasks:

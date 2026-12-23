@@ -50,7 +50,7 @@ def run_set_facts(task_file, variables, only=None):
 
 def base_vars():
     gv = yaml.safe_load(open(os.path.join(PB, "group_vars", "all.yml")))
-    gv.update({"inventory_hostname": "bigip", "groups": {"tools": ["tools-server"], "bigip": ["bigip"], "bigip_backends": ["rhel10"]},
+    gv.update({"inventory_hostname": "bigip", "groups": {"tools": ["tools-server"], "f5_bigip": ["bigip"], "bigip_backends": ["rhel10"]},
                "hostvars": {"tools-server": {"ansible_host": "10.50.1.11", "pqc_public_address": "203.0.113.20"},
                             "rhel10": {"ansible_host": "10.50.1.12"}},
                "ansible_host": "10.50.1.20"})

@@ -196,8 +196,17 @@
         force_basic_auth: true
         body_format: form-urlencoded
         body: {login: admin, previousPassword: admin, password: "{{ pqc_sonar_admin_password }}"}
-        status_code: [204, 401]
+        status_code: [204, 400, 401]  # 401: already changed by an earlier run
+      register: pqc_sonar_pw
+      changed_when: pqc_sonar_pw.status == 204
       no_log: true
+
+    - name: SonarQube accepted the password
+      ansible.builtin.assert:
+        that: pqc_sonar_pw.status in [204, 401]
+        fail_msg: >-
+          SonarQube refused the new admin password (HTTP {{ pqc_sonar_pw.status }}). It needs 12+ characters with an
+          uppercase letter, a lowercase letter, a digit and a special character.
 
     - name: Analysis token for AAP (regenerated on each setup)
       ansible.builtin.shell: |

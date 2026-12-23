@@ -2,7 +2,7 @@
 # PQC | 3 SCAN: AAP-native active scan plus the selected external scanners.
 #   survey pqc_scanner: native | cbomkit | sonar | all
 - name: "SCAN | {{ pqc_platform | default('rhel') }} with {{ pqc_scanner | default('native') }}"
-  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'f5_bigip'}[pqc_platform | default('rhel')] }}"
   gather_facts: false
   tasks:
     - name: Evidence folders

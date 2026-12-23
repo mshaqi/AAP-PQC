@@ -2,7 +2,7 @@
 # PQC | 6 REPORT: before/after report with FIPS 140-3 panel, merged CBOMs (native + external scanners),
 # evidence pack signed with ML-DSA-87, optional upload to Red Hat Trusted Profile Analyzer.
 - name: "REPORT | collect evidence for {{ pqc_platform | default('rhel') }}"
-  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'f5_bigip'}[pqc_platform | default('rhel')] }}"
   gather_facts: false
   tasks:
     - name: Load this host's evidence
@@ -46,7 +46,7 @@
   become: true
   gather_facts: false
   vars:
-    pqc_target_group: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform] }}"
+    pqc_target_group: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'f5_bigip'}[pqc_platform] }}"
     pqc_out: "{{ pqc_www_dir }}/{{ pqc_run_key }}/{{ pqc_platform }}"
     pack: "{{ pqc_out }}/evidence"
     sign_key: "{{ pqc_pki_dir }}/evidence/signing.key"

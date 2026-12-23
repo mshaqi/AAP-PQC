@@ -12,12 +12,24 @@ if args[0] == "login":
     print("Login Succeeded!"); sys.exit(0)
 if args[0] == "pull":
     sys.exit(0)
+SETTINGS = os.path.join(os.environ["HOME"], "aap", "controller", "etc", "settings.py")
+if args[0] == "exec" and args[1] == "automation-controller-task" and args[2:] == ["cat", "/etc/tower/settings.py"]:
+    print(open(SETTINGS).read(), end=""); sys.exit(0)
+if args[0] == "restart":
+    remote.setdefault("restarts", []).extend(args[1:]); json.dump(remote, open(RF, "w")); sys.exit(0)
 if args[0] == "run":
     vol = args[args.index("-v") + 1].split(":")[0]
     if "ee-supported-rhel9" not in " ".join(args): sys.exit("wrong EE image")
     if "casc/configure.yml" not in args or not os.path.exists(os.path.join(vol, "casc/configure.yml")):
         sys.exit("configure.yml missing in the repo copy")
-    sec = json.load(open(os.path.join(vol, "casc/secrets.yml")))
+    import yaml  # what ansible-playbook -e @secrets.yml reads: YAML with !unsafe strings
+    class L(yaml.SafeLoader):
+        pass
+    L.add_constructor("!unsafe", lambda loader, node: loader.construct_scalar(node))
+    raw = open(os.path.join(vol, "casc/secrets.yml")).read()
+    sec = yaml.load(raw, Loader=L)
+    if any(isinstance(v, str) and ("!unsafe " + json.dumps(v)) not in raw for v in sec.values()):
+        print("fatal: [localhost]: FAILED! => a secret is not marked !unsafe"); sys.exit(2)
     need = ["pqc_secret_ssh_key", "pqc_secret_windows_password", "pqc_secret_bigip_password",
             "pqc_secret_sonar_password", "pqc_secret_registry_username", "pqc_secret_registry_password",
             "pqc_git_url", "pqc_git_branch", "pqc_public_tools", "pqc_green_deployed"]
@@ -25,6 +37,15 @@ if args[0] == "run":
     if miss or "PRIVATE KEY" not in sec["pqc_secret_ssh_key"]:
         print("fatal: [localhost]: FAILED! => secrets.yml incomplete: %s" % miss); sys.exit(2)
     json.dump(sec, open(os.path.join(SIM, "last-secrets.json"), "w"))
+    if any(l.startswith("DEFAULT_CONTAINER_RUN_OPTIONS") and "slirp4netns" in l.split("#")[0]
+           for l in open(SETTINGS).read().splitlines()):  # what the assert in casc/configure.yml does on the real host
+        print("TASK [Job containers can start (no slirp4netns)] ****\nfatal: [localhost]: FAILED! => \n    msg: The controller still starts job containers with slirp4netns")
+        sys.exit(2)
+    if os.environ.get("CASC_FAIL"):  # how ansible-core prints a task-level error with the yaml result format
+        print("PLAY [AAP-PQC | configuration as code] ****\nTASK [The gateway answers] ****\nok: [localhost]")
+        print("TASK [Credential types] ****\nfatal: [localhost]: FAILED! => \n    msg: |-\n        The task includes an option with an undefined variable. 'username' is undefined")
+        print("\nPLAY RECAP ****\nlocalhost : ok=1 changed=0 unreachable=0 failed=1")
+        sys.exit(2)
     remote.update({"wf": 5, "jt": 28})
     if "pqc_casc_launch_bootstrap=true" in args:
         remote["bootstrap"] = os.environ.get("BOOTSTRAP_RESULT", "successful")

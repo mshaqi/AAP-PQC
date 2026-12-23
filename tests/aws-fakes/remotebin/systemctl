@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Fake systemd on the AAP host: systemctl --user restart <unit>.service (the controller containers)."""
+import json, os, sys
+SIM = os.environ["SIM"]
+args = sys.argv[1:]
+RF = os.path.join(SIM, "remote.json")
+remote = json.load(open(RF)) if os.path.exists(RF) else {}
+if args[:2] == ["--user", "restart"]:
+    remote.setdefault("restarts", []).extend(a.replace(".service", "") for a in args[2:])
+    json.dump(remote, open(RF, "w"))
+    sys.exit(0)
+sys.exit("systemctl: unhandled %s" % args)

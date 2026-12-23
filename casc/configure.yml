@@ -136,25 +136,74 @@
       loop_control:
         label: "{{ item.name }}"
 
-    - name: Project (syncs the Git repository and installs collections/requirements.yml)
-      ansible.controller.project:
-        name: "{{ item.name }}"
-        description: "{{ item.description | default(omit) }}"
-        organization: "{{ item.organization }}"
-        scm_type: "{{ item.scm_type }}"
-        scm_url: "{{ item.scm_url }}"
-        scm_branch: "{{ item.scm_branch }}"
-        scm_clean: "{{ item.scm_clean }}"
-        scm_update_on_launch: "{{ item.scm_update_on_launch }}"
-        scm_update_cache_timeout: "{{ item.scm_update_cache_timeout }}"
-        default_environment: "{{ item.default_environment }}"
-        wait: true
-        update_project: true
-        timeout: 900
-        state: present
-      loop: "{{ controller_projects }}"
-      loop_control:
-        label: "{{ item.name }}"
+    # The installer writes the job container options into the controller's settings.py, which wins over the
+    # API. aap-pqc-lab.sh (aap-install.sh fix-job-network) removes slirp4netns there; podman 6 on RHEL 10.3
+    # has none, so with it no job, not even the project sync, can start. Check before the first sync.
+    - name: The controller's job container options
+      ansible.builtin.uri:
+        url: "{{ aap_hostname }}/api/controller/v2/settings/jobs/"
+        url_username: "{{ aap_username }}"
+        url_password: "{{ aap_password }}"
+        force_basic_auth: true
+        validate_certs: false
+      register: pqc_job_settings
+
+    - name: Job containers can start (no slirp4netns)
+      when: not (pqc_skip_job_network_check | default(false) | bool)
+      ansible.builtin.assert:
+        that: (pqc_job_settings.json.DEFAULT_CONTAINER_RUN_OPTIONS | default([]) | select('search', 'slirp4netns') | list | length) == 0
+        fail_msg: >-
+          The controller still starts job containers with
+          {{ pqc_job_settings.json.DEFAULT_CONTAINER_RUN_OPTIONS | default([]) }}; podman 6 on RHEL 10.3 refuses slirp4netns.
+          ./aws/aap-pqc-lab.sh up (or casc) removes it from ~/aap/controller/etc/settings.py on the AAP host
+          and restarts the controller.
+        quiet: true
+
+    - name: Project, with the sync log if the sync fails
+      block:
+        - name: Project (syncs the Git repository and installs collections/requirements.yml)
+          ansible.controller.project:
+            name: "{{ item.name }}"
+            description: "{{ item.description | default(omit) }}"
+            organization: "{{ item.organization }}"
+            scm_type: "{{ item.scm_type }}"
+            scm_url: "{{ item.scm_url }}"
+            scm_branch: "{{ item.scm_branch }}"
+            scm_clean: "{{ item.scm_clean }}"
+            scm_update_on_launch: "{{ item.scm_update_on_launch }}"
+            scm_update_cache_timeout: "{{ item.scm_update_cache_timeout }}"
+            default_environment: "{{ item.default_environment }}"
+            wait: true
+            update_project: true
+            timeout: 900
+            state: present
+          loop: "{{ controller_projects }}"
+          loop_control:
+            label: "{{ item.name }}"
+      rescue:
+        - name: The last project sync
+          ansible.builtin.uri:
+            url: "{{ aap_hostname }}/api/controller/v2/project_updates/?order_by=-id&page_size=1"
+            url_username: "{{ aap_username }}"
+            url_password: "{{ aap_password }}"
+            force_basic_auth: true
+            validate_certs: false
+          register: pqc_pu
+
+        - name: Its log
+          ansible.builtin.uri:
+            url: "{{ aap_hostname }}/api/controller/v2/project_updates/{{ pqc_pu.json.results[0].id }}/stdout/?format=txt"
+            url_username: "{{ aap_username }}"
+            url_password: "{{ aap_password }}"
+            force_basic_auth: true
+            validate_certs: false
+            return_content: true
+          register: pqc_pu_log
+          when: pqc_pu.json.results | default([]) | length > 0
+
+        - name: Project sync failed (its last 40 log lines)
+          ansible.builtin.fail:
+            msg: "{{ (pqc_pu_log.content | default('no project sync was found')).splitlines()[-40:] }}"
 
     - name: Inventory
       ansible.controller.inventory:

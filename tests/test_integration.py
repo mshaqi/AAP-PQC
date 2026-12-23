@@ -137,7 +137,7 @@ def main():
         "rhel_targets": {"hosts": {"rhel10": dict(local)}},
         "fips_piv": {"hosts": {"fips-piv": dict(local)}},
         "windows": {"hosts": {"win2025": dict(local)}},
-        "bigip": {"hosts": {"bigip": dict(local)}},
+        "f5_bigip": {"hosts": {"bigip": dict(local)}},
         "bigip_backends": {"hosts": {"rhel10": {}}}}}}
     yaml.safe_dump(inv, open(os.path.join(inv_dir, "hosts.yml"), "w"))
     extra = os.path.join(work, "extra.yml")

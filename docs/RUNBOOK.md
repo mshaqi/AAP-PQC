@@ -11,7 +11,7 @@ FIPS + PIV green image. Every command is in `aws/aap-pqc-lab.sh`; you never type
 | F5 BIG-IP Marketplace subscription | AWS Marketplace > Manage subscriptions: **F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps)** must be active (or Discover products > search **F5 BIG-IP Virtual Edition PAYG 25Mbps** > View purchase options > Subscribe; GOOD or BETTER PAYG also work: the demo needs only LTM) | One time per account. Do not click Launch there; `up` launches it. `plan`/`up` dry-run F5 pay-as-you-go images 17.5.1 or later (BEST 25Mbps first, newest release first) and use the first your subscription can launch. To force an image: Marketplace > your subscription > Continue to configuration > copy the AMI ID, then `PQC_BIGIP_AMI=ami-... ./aws/aap-pqc-lab.sh up`. |
 | Red Hat registry service account | https://access.redhat.com/terms-based-registry/ > New Service Account | Username looks like `1234567\|aap-pqc`, plus a long token. |
 | AAP 2.7 containerized setup (online) | https://access.redhat.com/downloads/content/480/ > **Ansible Automation Platform 2.7 Containerized Setup** | A few MB. Not the "bundle" (gigabytes; CloudShell has 1 GB). |
-| AAP subscription manifest | console.redhat.com > Subscriptions > Manifests > Create manifest (type Satellite 6.x) > add your AAP subscription > Export | A `.zip`. |
+| AAP subscription (optional manifest) | **Either** a manifest: https://access.redhat.com/management/subscription_allocations > your allocation > **Subscriptions tab > Add Subscriptions** > an Ansible Automation Platform subscription > Export Manifest (the console.redhat.com Manifests page cannot add subscriptions). **Or** no manifest: press Enter at `init`'s manifest question and activate AAP after the install in its own subscription screen, with a Red Hat service account or your Red Hat username and password. No manifest rights needed. | A manifest with no subscription in it is still a valid `.zip`, and AAP refuses it at the end of the install; `init`, `plan` and `up` catch it first. |
 | Your laptop's public IP | open https://checkip.amazonaws.com on the laptop | For the AAP UI, the reports and RDP in your browser. |
 | This repository on GitHub, public | step 1 | AAP syncs the project from GitHub. |
 
@@ -35,7 +35,7 @@ credentials.
 
 1. AWS console > choose the region (top right) > CloudShell icon (or https://console.aws.amazon.com/cloudshell).
 2. **Actions > Upload file**: the setup tarball `ansible-automation-platform-containerized-setup-2.7-*.tar.gz`.
-3. **Actions > Upload file**: the manifest `.zip`.
+3. **Actions > Upload file**: the manifest `.zip`, if you have one (optional: see the subscription row above).
 
 Both land in your CloudShell home folder, where `init` finds them.
 
@@ -51,7 +51,7 @@ cd AAP-PQC
 
 1. registry service account (tested against Red Hat's registry token service, the same check `podman login registry.redhat.io` makes),
 2. the setup tarball (must contain `inventory-growth`),
-3. the manifest (must contain `consumer_export.zip`),
+3. the manifest, optional: it must hold an active Ansible Automation Platform subscription, checked the way AAP's license step checks it (it names the subscription and its end date). Press Enter for no manifest; `up` then installs AAP, stops once with **ACTION NEEDED** and the steps to activate it in the AAP UI, and continues when you run it again,
 4. your laptop IP (Enter to skip; set it later with `./aws/aap-pqc-lab.sh myip <ip>`),
 
 then optionally a Red Hat Trusted Profile Analyzer API you run yourself (most people answer **N** and
@@ -180,6 +180,12 @@ snapshot, local lab folder), asks you to type `clean`, deletes it, then re-queri
 | first boot never finishes on a RHEL host | no Red Hat repositories (CDN registration and RHUI both failed) | `ssh rhel10` (or `aap`/`tools`), `sudo cat /var/log/cloud-init-output.log`, `sudo dnf repolist` |
 | stack `ROLLBACK_COMPLETE` (often vCPU quota) | the reason is printed | raise the quota (Service Quotas > EC2 > Running On-Demand Standard instances), `up` again |
 | installer fails | the last 25 log lines are printed | usually registry login or memory; fix, `up` again (safe to rerun) |
+| `Invalid manifest: manifest contains no subscriptions` (installer, task *Add Automation Controller subscription*) | the manifest was exported before an AAP subscription was added to it | add the subscription on the Subscription Allocations page, export again, `init` (it asks for the new file), `up` again. Or skip the manifest: `PQC_AAP_MANIFEST=none ./aws/aap-pqc-lab.sh init`, then `up` and activate in the AAP UI |
+| Every job, even the project sync, fails at once with `Error: invalid config provided: invalid network "slirp4netns"` | the AAP installer writes `DEFAULT_CONTAINER_RUN_OPTIONS = ["--network", "slirp4netns:enable_ipv6=true", ...]` into `~/aap/controller/etc/settings.py`; podman 6 on RHEL 10.3 has no slirp4netns. A setting in that file overrides the API and the UI | `up` and `casc` replace the slirp4netns pair there with `--network pasta` (the SELinux option stays, the original is kept as `settings.py.pqc-orig`), restart the controller task and web containers, and the configuration checks it before the first project sync. `check` shows it as *Job container network* |
+| AAP configuration fails (`AAP configuration did not complete`) | the error is printed in full under `fatal:`; full log on the AAP host in `~/pqc/casc.log` | fix the cause, then `./aws/aap-pqc-lab.sh casc` (safe to rerun), then `./aws/aap-pqc-lab.sh run bootstrap` |
+| `the bootstrap workflow ended 'failed'` | the errors of the failed job are printed above that line | fix the cause, then `./aws/aap-pqc-lab.sh run bootstrap` |
+| `ACTION NEEDED: AAP is installed and needs its subscription` | no manifest was given | follow the three printed steps (AAP UI > subscription screen > Service Account tab), then run the same command again |
+| Subscription screen finds no subscription | the login or service account cannot see an AAP subscription in its Red Hat org | use a login that can, a service account added to a group with subscription access, or upload a manifest in the Subscription manifest tab |
 | Windows WinRM does not answer | first boot of Windows takes 10+ minutes | wait, `up` again |
 | bootstrap workflow failed | open it in AAP > Automation Execution > Jobs | fix, then `./aws/aap-pqc-lab.sh run bootstrap` |
 | SonarQube job step fails | newest plugin and newest Community Build out of step (plugin 1.8.0 needs SonarQube 26.1+) | set `pqc_sonar_image` to a pinned tag in `playbooks/group_vars/all.yml`, push, `run bootstrap` |

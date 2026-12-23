@@ -1,7 +1,7 @@
 ---
 # PQC | 5 VERIFY: prove it from the outside, re-inventory (phase after), CBOM after.
 - name: "VERIFY | {{ pqc_platform | default('rhel') }}"
-  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'f5_bigip'}[pqc_platform | default('rhel')] }}"
   gather_facts: false
   vars_files: [vars/fips_cmvp.yml]
   vars:

@@ -58,8 +58,8 @@ controller_hosts:
       ansible_winrm_server_cert_validation: ignore
       ansible_winrm_read_timeout_sec: 120
       ansible_winrm_operation_timeout_sec: 100
-      ansible_user: "{{ '{{' }} lookup('ansible.builtin.env', 'PQC_WIN_USER') {{ '}}' }}"
-      ansible_password: "{{ '{{' }} lookup('ansible.builtin.env', 'PQC_WIN_PASSWORD') {{ '}}' }}"
+      ansible_user: !unsafe "{{ lookup('ansible.builtin.env', 'PQC_WIN_USER') }}"
+      ansible_password: !unsafe "{{ lookup('ansible.builtin.env', 'PQC_WIN_PASSWORD') }}"
   - name: bigip
     inventory: PQC Lab
     description: F5 BIG-IP VE (pay-as-you-go), TLS 1.3 virtual server in front of rhel10
@@ -68,12 +68,12 @@ controller_hosts:
       ansible_host: 10.50.1.20
       # BIG-IP is managed over iControl REST (port 8443) from the execution environment
       ansible_connection: local
-      ansible_python_interpreter: "{{ '{{' }} ansible_playbook_python {{ '}}' }}"
+      ansible_python_interpreter: !unsafe "{{ ansible_playbook_python }}"
 
 controller_groups:
   - {name: tools, inventory: PQC Lab, hosts: [tools-server]}
   - {name: rhel_targets, inventory: PQC Lab, hosts: [rhel10]}
   - {name: fips_piv, inventory: PQC Lab, hosts: [fips-piv]}
   - {name: windows, inventory: PQC Lab, hosts: [win2025]}
-  - {name: bigip, inventory: PQC Lab, hosts: [bigip]}
+  - {name: f5_bigip, inventory: PQC Lab, hosts: [bigip]}  # AAP refuses a group named like a host
   - {name: bigip_backends, inventory: PQC Lab, hosts: [rhel10]}

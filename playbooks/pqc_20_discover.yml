@@ -1,7 +1,7 @@
 ---
 # PQC | 2 DISCOVER: agentless inventory of deployed cryptography, CycloneDX 1.6 CBOM with FIPS 140-3 data.
 - name: "DISCOVER | {{ pqc_platform | default('rhel') }}"
-  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'f5_bigip'}[pqc_platform | default('rhel')] }}"
   gather_facts: false
   vars_files: [vars/fips_cmvp.yml]
   vars:

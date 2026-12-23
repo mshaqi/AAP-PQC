@@ -19,6 +19,9 @@ import sys
 
 import yaml
 
+# casc/vars mark literal AAP templates with !unsafe (Ansible passes them through untemplated)
+yaml.SafeLoader.add_constructor("!unsafe", lambda loader, node: loader.construct_scalar(node))
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 FAILS = []
@@ -101,8 +104,8 @@ def main():
     groups_used = set()
     for pb in glob.glob(os.path.join(REPO, "playbooks/*.yml")):
         for p in yaml.safe_load(open(pb)):
-            groups_used |= set(re.findall(r"'(rhel_targets|fips_piv|windows|bigip|tools|bigip_backends)'", str(p.get("hosts", ""))))
-            if p.get("hosts") in ("tools", "bigip", "bigip_backends", "rhel_targets", "fips_piv", "windows", "all", "localhost"):
+            groups_used |= set(re.findall(r"'(rhel_targets|fips_piv|windows|f5_bigip|tools|bigip_backends)'", str(p.get("hosts", ""))))
+            if p.get("hosts") in ("tools", "f5_bigip", "bigip_backends", "rhel_targets", "fips_piv", "windows", "all", "localhost"):
                 groups_used.add(p["hosts"])
     for tf in glob.glob(os.path.join(REPO, "playbooks/**/*.yml"), recursive=True) + [os.path.join(REPO, "playbooks/group_vars/all.yml")]:
         groups_used |= set(re.findall(r"groups\[\'(\w+)\'\]", open(tf).read()))

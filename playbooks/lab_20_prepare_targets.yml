@@ -42,7 +42,7 @@
       when: pqc_prepare | default('all') in ['all', 'windows']
 
 - name: "PREPARE | F5 BIG-IP virtual server in front of rhel10"
-  hosts: bigip
+  hosts: f5_bigip
   gather_facts: false
   tasks:
     - name: Before state

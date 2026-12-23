@@ -1,7 +1,7 @@
 ---
 # PQC | 4 REMEDIATE: apply (or, with pqc_remediation_mode=check, only plan) the PQC changes.
 - name: "REMEDIATE | {{ pqc_platform | default('rhel') }} ({{ pqc_remediation_mode | default('apply') }})"
-  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'f5_bigip'}[pqc_platform | default('rhel')] }}"
   gather_facts: false
   serial: "{{ pqc_serial | default('100%') }}"
   tasks:

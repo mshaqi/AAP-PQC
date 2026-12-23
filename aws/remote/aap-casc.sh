@@ -5,6 +5,7 @@
 #   apply [bootstrap]      apply casc/configure.yml from ~/pqc/repo inside the supported EE
 #                          (bootstrap = also launch "PQC | Lab | Bootstrap" and wait for it)
 #   launch <name> [json]   launch a workflow or job template by name, wait, print the result
+#   why                    print the errors of the newest failed job
 #   ping                   is the platform gateway answering?
 #
 # Reads ~/pqc/install.env (AAP_ADMIN_PASSWORD, REGISTRY_*) and ~/pqc/repo/casc/secrets.yml.
@@ -75,7 +76,17 @@ launch() {
   [ "$status" = successful ]
 }
 
+why() {  # the newest failed job that ran a playbook, and what failed in it
+  local j
+  j="$(api GET "/jobs/?status__in=failed,error&order_by=-id&page_size=1" | jq -r '.results[0] | select(.) | "\(.id) \(.name)"')"
+  [ -n "$j" ] || { echo "no failed job found"; return 0; }
+  echo "failed job: ${j#* } (id ${j%% *}), $URL/execution/jobs/playbook/${j%% *}/output"
+  curl -ksS -u "admin:$AAP_ADMIN_PASSWORD" "$API/jobs/${j%% *}/stdout/?format=txt" \
+    | awk '/^(fatal|failed|ERROR)/ { p = 1; n = 0 } /^(TASK \[|PLAY )/ { p = 0; t = $0 } p { if (!n) print t; if (n++ < 40) print }' | tail -120
+}
+
 case "${1:-}" in
+  why)    why ;;
   apply)  shift; apply "${1:-}" ;;
   launch) shift; launch "$@" ;;
   ping)   if ping_gw; then echo UP; else echo DOWN; exit 1; fi ;;

@@ -120,6 +120,10 @@ ensure_secrets() {
   done
   # shellcheck disable=SC1090
   . "$SECRETS"
+  # SonarQube refuses an admin password without a special character (server PasswordPolicy.java)
+  if ! [[ $SONAR_PASSWORD =~ [^a-zA-Z0-9] ]]; then
+    SONAR_PASSWORD="$SONAR_PASSWORD-S"; save_kv "$SECRETS" SONAR_PASSWORD "$SONAR_PASSWORD"
+  fi
   ok "lab passwords generated and kept in $(tildify "$SECRETS") (chmod 600; show them with: secrets)"
 }
 
@@ -177,13 +181,65 @@ valid_setup() {
   case "$(basename "$1")" in *-2.7*) ;; *) warn "$(basename "$1") does not look like AAP 2.7; continuing" ;; esac
 }
 
+MANIFEST_FIX="open it at https://access.redhat.com/management/subscription_allocations, Subscriptions tab >
+       Add Subscriptions > an Ansible Automation Platform subscription, Export Manifest, upload the new .zip.
+       No rights to do that? Use no manifest: run init and press Enter at the manifest question; you then
+       activate AAP once in its own subscription screen with your Red Hat login"
+# The same test AAP's license step makes (awx/main/utils/licensing.py): entitlements under export/entitlements
+# in consumer_export.zip, one of them active today and providing product 480 (Ansible Automation Platform).
 valid_manifest() {
+  MANIFEST_INFO=""
   [ -f "$1" ] || { warn "not found: $1"; return 1; }
-  python3 - "$1" <<'PY' || { warn "$1 is not a subscription manifest (expected consumer_export.zip inside)"; return 1; }
-import sys, zipfile
-z = zipfile.ZipFile(sys.argv[1])
-sys.exit(0 if any(n.endswith("consumer_export.zip") for n in z.namelist()) else 1)
+  local out
+  if out="$(python3 - "$1" 2>&1 <<'PY'
+import io, json, re, sys, zipfile
+from datetime import datetime, timezone
+def when(s):
+    return datetime.strptime(re.sub(r"\.\d+", "", s), "%Y-%m-%dT%H:%M:%S%z")
+try:
+    outer = zipfile.ZipFile(sys.argv[1])
+    names = outer.namelist()
+    if "consumer_export.zip" not in names or "signature" not in names:
+        sys.exit("is not a subscription manifest (no consumer_export.zip and signature inside)")
+    inner = zipfile.ZipFile(io.BytesIO(outer.read("consumer_export.zip")))
+    subs = [json.loads(inner.read(n)) for n in inner.namelist()
+            if n.startswith("export/entitlements") and n.endswith(".json")]
+except (zipfile.BadZipFile, ValueError, KeyError, OSError) as e:
+    sys.exit("is not a readable subscription manifest (%s)" % e)
+if not subs:
+    sys.exit("contains no subscriptions (AAP refuses it: \"manifest contains no subscriptions\")")
+now, seen = datetime.now(timezone.utc), []
+for s in subs:
+    p = s.get("pool") or {}
+    name = p.get("productName") or "unnamed subscription"
+    if not any(str(x.get("productId")) == "480" for x in p.get("providedProducts") or []):
+        seen.append(name + " (not Ansible Automation Platform)"); continue
+    if p.get("activeSubscription") is False:
+        seen.append(name + " (inactive)"); continue
+    try:
+        start, end = when(s["startDate"]), when(s["endDate"])
+    except (KeyError, ValueError):
+        start = end = None
+    if start and start > now:
+        seen.append(name + " (starts " + s["startDate"][:10] + ")"); continue
+    if end and end < now:
+        seen.append(name + " (expired " + s["endDate"][:10] + ")"); continue
+    print("%s, quantity %s%s" % (name, s.get("quantity", "?"), ", ends " + s["endDate"][:10] if end else ""))
+    sys.exit(0)
+sys.exit("has no active Ansible Automation Platform subscription; it holds: " + "; ".join(seen))
 PY
+  )"; then MANIFEST_INFO="$out"; return 0; fi
+  warn "$(tildify "$1") $out"
+  return 1
+}
+
+check_manifest() {  # before anything is created: AAP's installer only reads the manifest after 25 minutes
+  if [ "$AAP_MANIFEST" = none ]; then
+    info "no manifest: after the install you activate AAP once in its subscription screen (up tells you when)"; return 0
+  fi
+  if valid_manifest "$AAP_MANIFEST"; then ok "manifest: $MANIFEST_INFO"; return 0; fi
+  die "the subscription manifest cannot activate AAP. Fix: $MANIFEST_FIX,
+       then run ./aws/aap-pqc-lab.sh init (it asks for the new file)"
 }
 
 cmd_init() {
@@ -215,13 +271,25 @@ cmd_init() {
   ok "setup: $(tildify "$setup") ($(du -h "$setup" | cut -f1))"
   save_kv "$SETTINGS" AAP_SETUP "$(cd "$(dirname "$setup")" && pwd)/$(basename "$setup")"
 
-  say "3/4 Subscription manifest"
-  printf '      console.redhat.com > Subscriptions > Manifests > Create manifest (type: Satellite 6.16 or later),\n'
-  printf '      add your AAP subscription, Export manifest, upload the .zip to CloudShell.\n'
+  say "3/4 Subscription manifest (optional)"
+  printf '      https://access.redhat.com/management/subscription_allocations > your allocation > Subscriptions tab >\n'
+  printf '      Add Subscriptions > an Ansible Automation Platform subscription > Export Manifest, upload the .zip.\n'
+  printf '      Or press Enter for no manifest: after the install you activate AAP once in its own subscription\n'
+  printf '      screen with your Red Hat login (no manifest rights needed).\n'
   [ -n "$man" ] || man="$(find_one 'manifest*.zip')"
-  while ! valid_manifest "${man:-/nonexistent}"; do ask man "Path to the manifest .zip"; done
-  ok "manifest: $(tildify "$man")"
-  save_kv "$SETTINGS" AAP_MANIFEST "$(cd "$(dirname "$man")" && pwd)/$(basename "$man")"
+  while [ "$man" != none ]; do
+    if [ -n "$man" ] && valid_manifest "$man"; then break; fi
+    if [ -n "$man" ] && [ -f "$man" ]; then printf '      Fix: %s\n' "$MANIFEST_FIX"; fi
+    ask man "Path to the manifest .zip (Enter: no manifest)"
+    [ -n "$man" ] || man=none
+  done
+  if [ "$man" = none ]; then
+    ok "no manifest: you activate AAP with your Red Hat login after the install"
+    save_kv "$SETTINGS" AAP_MANIFEST none
+  else
+    ok "manifest: $(tildify "$man") ($MANIFEST_INFO)"
+    save_kv "$SETTINGS" AAP_MANIFEST "$(cd "$(dirname "$man")" && pwd)/$(basename "$man")"
+  fi
 
   say "4/4 Your laptop's public IP (for the AAP UI, reports and RDP in your browser)"
   printf '      Open https://checkip.amazonaws.com on your laptop. Press Enter to skip (set it later with: myip).\n'
@@ -640,7 +708,8 @@ install_aap() {
   if [ "$st" != RUNNING ]; then
     info "uploading the setup tarball and the manifest"
     scpc "$AAP_SETUP" pqc-aap:pqc/setup.tar.gz
-    scpc "$AAP_MANIFEST" pqc-aap:pqc/manifest.zip
+    if [ "$AAP_MANIFEST" = none ]; then sshc pqc-aap 'rm -f ~/pqc/manifest.zip'
+    else scpc "$AAP_MANIFEST" pqc-aap:pqc/manifest.zip; fi
     printf 'REGISTRY_USERNAME=%q\nREGISTRY_PASSWORD=%q\nAAP_ADMIN_PASSWORD=%q\nAAP_DB_PASSWORD=%q\n' \
       "$REGISTRY_USERNAME" "$REGISTRY_PASSWORD" "$AAP_ADMIN_PASSWORD" "$AAP_DB_PASSWORD" \
       | sshc pqc-aap 'umask 077; cat > ~/pqc/install.env'
@@ -669,14 +738,53 @@ install_aap() {
   ok "platform gateway answers at https://aap.pqc.lab"
 }
 
-secrets_yaml() {  # JSON is YAML: no quoting surprises in keys or passwords
+ensure_job_network() {  # podman 6 on RHEL 10.3 has no slirp4netns, the controller's job network (aap-install.sh fix-job-network)
+  local out i
+  scpc "$HERE/remote/aap-install.sh" "$HERE/remote/aap-casc.sh" pqc-aap:pqc/
+  out="$(sshc pqc-aap 'chmod +x ~/pqc/*.sh && ~/pqc/aap-install.sh fix-job-network' 2>&1)" \
+    || die "could not set the job container network on the AAP host:
+$(printf '%s\n' "$out" | tail -5 | sed 's/^/       /')"
+  case "$out" in
+    *UNCHANGED*) ok "job containers: no slirp4netns in the controller settings" ;;
+    *RESTARTED*)
+      ok "job containers: slirp4netns replaced by pasta in the controller settings (podman 6); controller restarted"
+      for i in $(seq 1 36); do
+        sshc pqc-aap ". ~/pqc/install.env; curl -ksf --max-time 10 -u admin:\$AAP_ADMIN_PASSWORD https://aap.pqc.lab/api/controller/v2/settings/jobs/ | jq -e '[.DEFAULT_CONTAINER_RUN_OPTIONS[] | select(test(\"slirp4netns\"))] | length == 0' >/dev/null" 2>/dev/null \
+          && { ok "controller answers again with the new job settings"; return 0; }
+        sleep 5
+      done
+      die "the controller did not come back within 3 minutes after the restart (./aws/aap-pqc-lab.sh ssh, then: podman ps)" ;;
+    *) die "unexpected answer from the AAP host: $out" ;;
+  esac
+}
+
+aap_subscription() {  # prints the active subscription name, nothing when AAP has none
+  sshc pqc-aap ". ~/pqc/install.env; curl -ks --max-time 20 -u admin:\$AAP_ADMIN_PASSWORD https://aap.pqc.lab/api/controller/v2/config/ | jq -r 'if .license_info.valid_key == true then (.license_info.subscription_name // \"active\") else empty end'" 2>/dev/null || true
+}
+
+ensure_aap_subscription() {  # job templates cannot run until AAP has a subscription
+  local sub; sub="$(aap_subscription)"
+  if [ -n "$sub" ]; then ok "AAP subscription: $sub"; return 0; fi
+  printf '\n%s%sACTION NEEDED:%s AAP is installed and needs its subscription, once, in its own screen:\n' "$Y" "$B" "$O"
+  printf '  1. On your laptop open https://%s/ (accept the self-signed certificate) and log in as admin\n' "$(stack_out AapPublicIp)"
+  printf '     (password: ./aws/aap-pqc-lab.sh secrets).\n'
+  printf '  2. The subscription screen opens. On the Service Account tab, in Client ID and Client secret, enter\n'
+  printf '     a Red Hat service account ID and secret, or your own Red Hat username and password.\n'
+  printf '     Pick an Ansible Automation Platform subscription, then Next and Finish.\n'
+  printf '     (Have a manifest after all? Use the Subscription manifest tab instead.)\n'
+  printf '  3. Run the same command again; it continues from here:\n       %s./aws/aap-pqc-lab.sh %s\n' \
+    "${PQC_SKIP_BIGIP:+PQC_SKIP_BIGIP=1 }" "${PQC_CMD:-up}"
+  exit 3
+}
+
+secrets_yaml() {  # every string !unsafe: Ansible never templates a secret, whatever characters it holds
   local tools_ip; tools_ip="$(stack_out ToolsPublicIp)"
   local bigip=""; bigip_deployed && bigip=true
   KEY="$(cat "$KEY_FILE")" GIT_URL="$(git_url)" GIT_BRANCH="$(git_branch)" TOOLS="$tools_ip" GREEN="${GREEN_AMI:+true}" BIGIP="$bigip" \
   python3 - <<'PY'
 import json, os
 e = os.environ
-print(json.dumps({
+data = {
     "pqc_secret_ssh_key": e["KEY"].strip() + "\n",
     "pqc_secret_windows_password": e["WINDOWS_PASSWORD"],
     "pqc_secret_bigip_password": e["BIGIP_PASSWORD"],
@@ -692,7 +800,9 @@ print(json.dumps({
     "pqc_public_tools": e["TOOLS"],
     "pqc_green_deployed": e.get("GREEN") == "true",
     "pqc_bigip_deployed": e.get("BIGIP") == "true",
-}, indent=1))
+}
+for k, v in data.items():  # a JSON string is a valid YAML double-quoted scalar
+    print("%s: %s" % (k, ("true" if v else "false") if isinstance(v, bool) else "!unsafe " + json.dumps(v)))
 PY
 }
 
@@ -707,16 +817,23 @@ apply_casc() {  # apply_casc [bootstrap]
   if [ "${1:-}" = bootstrap ]; then
     info "then the bootstrap workflow: reachability, tools server (SonarQube, CBOMkit), targets in the before state (15-25 min)"
   fi
-  sshc pqc-aap "pqc/aap-casc.sh apply ${1:-}" 2>&1 | grep -E '^(PLAY|TASK|ok:|changed:|fatal:|failed:|PLAY RECAP|  *"|aap |localhost )' \
-    | grep -vE '^ok: \[localhost\] => \(item' | sed 's/^/    /' || true
+  # Progress lines, plus every error in full (the lines after fatal:/failed: up to the next task); full log on the host
+  sshc pqc-aap "pqc/aap-casc.sh apply ${1:-} 2>&1 | tee ~/pqc/casc.log" 2>&1 | awk '
+    /^(fatal|failed):/ { err = 1; n = 0 }
+    /^(TASK \[|PLAY RECAP)/ { err = 0 }
+    err && n++ < 40 { print; next }
+    /^(PLAY|TASK|ok:|changed:|fatal:|failed:|PLAY RECAP|  *"|aap |localhost )/ && !/^ok: \[localhost\] => \(item/ { print }' \
+    | sed 's/^/    /' || true
   sshc pqc-aap "test ! -f ~/pqc/repo/casc/secrets.yml" || warn "secrets.yml was not removed from the AAP host"
   local n
   n="$(sshc pqc-aap ". ~/pqc/install.env; curl -ks -u admin:\$AAP_ADMIN_PASSWORD 'https://aap.pqc.lab/api/controller/v2/workflow_job_templates/?name__startswith=PQC' | jq -r .count" 2>/dev/null || true)"
-  [ "$n" = 5 ] || die "AAP configuration did not complete (found ${n:-no} PQC workflows, expected 5). Output above; rerun: ./aws/aap-pqc-lab.sh casc"
+  [ "$n" = 5 ] || die "AAP configuration did not complete (found ${n:-no} PQC workflows, expected 5). The error is above
+       (full log: ./aws/aap-pqc-lab.sh ssh, then less ~/pqc/casc.log). After the fix: ./aws/aap-pqc-lab.sh casc"
   ok "AAP configured: 5 workflows, 28 job templates, inventory 'PQC Lab', project 'AAP-PQC'"
   if [ "${1:-}" = bootstrap ]; then
     local s
     s="$(sshc pqc-aap ". ~/pqc/install.env; curl -ks -u admin:\$AAP_ADMIN_PASSWORD 'https://aap.pqc.lab/api/controller/v2/workflow_jobs/?name=PQC%20%7C%20Lab%20%7C%20Bootstrap&order_by=-id&page_size=1' | jq -r '.results[0].status'" 2>/dev/null || true)"
+    [ "$s" = successful ] || { sshc pqc-aap 'pqc/aap-casc.sh why' 2>&1 | sed 's/^/    /' || true; }
     [ "$s" = successful ] || die "the bootstrap workflow ended '$s'. Open it in the AAP UI (Automation Execution > Jobs), fix, then: ./aws/aap-pqc-lab.sh run bootstrap"
     ok "bootstrap workflow successful: AAP reaches every machine, tools server ready, targets in the before state"
   fi
@@ -725,7 +842,7 @@ apply_casc() {  # apply_casc [bootstrap]
 # --- commands ----------------------------------------------------------------------
 cmd_plan() {  # every check "up" makes before it creates anything; creates nothing
   need_tools; whoami_aws; load_settings
-  check_git_public
+  check_git_public; check_manifest
   pick_amis; dry_subnet; check_instance_types; check_marketplace; check_quota
   say "Plan: ./aws/aap-pqc-lab.sh up would build stack $STACK in $REGION with"
   printf '      RHEL 10.3   %s (AAP, tools, rhel10)\n      Windows     %s\n      F5 BIG-IP   %s on %s\n      Green       %s\n' \
@@ -735,7 +852,7 @@ cmd_plan() {  # every check "up" makes before it creates anything; creates nothi
 
 cmd_up() {
   need_tools; whoami_aws; load_settings; ensure_secrets
-  check_git_public
+  check_git_public; check_manifest
   pick_amis; dry_subnet; check_instance_types; check_marketplace; check_quota; ensure_key_pair; admin_cidr
   ok "lab reachable from this shell ($ADMIN_CIDR)${BROWSER_IP:+ and your laptop ($BROWSER_IP/32)}"
   deploy_stack
@@ -760,6 +877,8 @@ cmd_up() {
     info "no F5 BIG-IP in this lab (PQC_SKIP_BIGIP=1): the network workflow has nothing to run on"
   fi
   install_aap
+  ensure_job_network
+  ensure_aap_subscription
   apply_casc bootstrap
   run_checks || die "the lab is not ready (see the FAIL line above)"
   cmd_urls
@@ -807,7 +926,7 @@ need_lab() {
   sshc -o BatchMode=yes pqc-aap true 2>/dev/null || die "cannot SSH to the AAP host. Is it stopped? ./aws/aap-pqc-lab.sh start"
 }
 
-cmd_casc() { need_lab; apply_casc; }
+cmd_casc() { need_lab; ensure_job_network; PQC_CMD=casc ensure_aap_subscription; apply_casc; }
 
 cmd_run() {
   local name="${1:-}" extra="${2:-}"
@@ -999,6 +1118,16 @@ run_checks() {
     aap="$(stack_out AapPublicIp)"
     if curl -ksf --max-time 15 -o /dev/null "https://$aap/api/gateway/v1/ping/"; then row PASS "AAP UI reachable from here" "https://$aap/"
     else row FAIL "AAP UI reachable from here" "https://$aap/ does not answer" "./aws/aap-pqc-lab.sh ssh, then: podman ps"; fi
+  fi
+  if gate "Job container network"; then
+    if sshc pqc-aap "grep -qE '^DEFAULT_CONTAINER_RUN_OPTIONS[^#]*slirp4netns' ~/aap/controller/etc/settings.py" 2>/dev/null; then
+      row FAIL "Job container network" "controller settings still use slirp4netns (podman 6 refuses it)" "./aws/aap-pqc-lab.sh up"; CK_SKIP="the job container network"
+    else row PASS "Job container network" "pasta"; fi
+  fi
+  if gate "AAP subscription"; then
+    out="$(aap_subscription)"
+    if [ -n "$out" ]; then row PASS "AAP subscription" "$out"
+    else row FAIL "AAP subscription" "none yet" "activate it in the AAP UI (./aws/aap-pqc-lab.sh up prints how)"; CK_SKIP="the AAP subscription"; fi
   fi
   if gate "AAP configuration (as code)"; then
     out="$(sshc pqc-aap ". ~/pqc/install.env; for k in workflow_job_templates job_templates; do curl -ks -u admin:\$AAP_ADMIN_PASSWORD \"https://aap.pqc.lab/api/controller/v2/\$k/?name__startswith=PQC\" | jq -r .count; done | paste -sd/ -" 2>/dev/null || true)"

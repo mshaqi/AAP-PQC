@@ -13,6 +13,9 @@ import sys
 
 import jinja2
 import yaml
+
+# casc/vars mark literal AAP templates with !unsafe (Ansible passes them through untemplated)
+yaml.SafeLoader.add_constructor("!unsafe", lambda loader, node: loader.construct_scalar(node))
 from jinja2 import meta
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -13,6 +13,29 @@ FAILS=0
 check() { if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; FAILS=$((FAILS + 1)); fi; }
 ST="$HOME/.aap-pqc-lab/aap-pqc-lab-us-east-1"
 
+mkman() {  # mkman <zip> aap|empty|expired|other : a manifest laid out like a console.redhat.com export
+  python3 - "$@" <<'PY'
+import io, json, sys, zipfile
+path, kind = sys.argv[1], sys.argv[2]
+ents = {
+    "aap": ("Red Hat Ansible Automation Platform, Premium (100 Managed Nodes)", "MCT3695", "480", "2030-06-30T03:59:59.000+0000"),
+    "expired": ("Red Hat Ansible Automation Platform, Standard (100 Managed Nodes)", "MCT3694", "480", "2024-06-30T03:59:59.000+0000"),
+    "other": ("Red Hat Enterprise Linux Server, Premium", "RH00003", "69", "2030-06-30T03:59:59.000+0000"),
+}
+inner = io.BytesIO()
+with zipfile.ZipFile(inner, "w") as z:
+    z.writestr("export/consumer.json", json.dumps({"uuid": "c0ffee", "name": "aap-pqc"}))
+    if kind in ents:
+        name, sku, prod, end = ents[kind]
+        z.writestr("export/entitlements/8a85f99a.json", json.dumps({
+            "id": "8a85f99a", "quantity": 100, "startDate": "2024-01-01T05:00:00.000+0000", "endDate": end,
+            "pool": {"productName": name, "productId": sku, "activeSubscription": True,
+                     "providedProducts": [{"productId": prod, "productName": name}]}}))
+with zipfile.ZipFile(path, "w") as z:
+    z.writestr("consumer_export.zip", inner.getvalue()); z.writestr("signature", b"sig")
+PY
+}
+
 world() {  # fresh fake account and hosts, a clone of the repo, the two files the user uploads
   cd / || exit 2
   rm -rf "$SIM" "$HOME"; mkdir -p "$SIM" "$HOME"
@@ -25,7 +48,7 @@ world() {  # fresh fake account and hosts, a clone of the repo, the two files th
   local d="$ROOT/setup/ansible-automation-platform-containerized-setup-2.7-1"
   mkdir -p "$d" && cp "$FAKES/files/inventory-growth" "$d/"
   tar czf "$HOME/ansible-automation-platform-containerized-setup-2.7-1.tar.gz" -C "$ROOT/setup" .
-  python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr('consumer_export.zip','x'); z.writestr('signature','s'); z.close()" "$HOME/manifest_aap.zip"
+  mkman "$HOME/manifest_aap.zip" aap
   cd "$HOME/AAP-PQC" || exit 2
 }
 lab() { timeout 300 ./aws/aap-pqc-lab.sh "$@" 2>&1; }
@@ -39,8 +62,12 @@ out="$(lab up)"
 check "up before init says: run init"                        'grep -q "not initialized here. Run: ./aws/aap-pqc-lab.sh init" <<<"$out"'
 out="$(init)"
 check "init finds the uploaded setup tarball and manifest"   'grep -q "setup: ~/ansible-automation-platform-containerized-setup-2.7-1.tar.gz" <<<"$out" && grep -q "manifest: ~/manifest_aap.zip" <<<"$out"'
+check "init names the AAP subscription in the manifest"      'grep -q "manifest: ~/manifest_aap.zip (Red Hat Ansible Automation Platform, Premium (100 Managed Nodes), quantity 100, ends 2030-06-30)" <<<"$out"'
 check "init checks the registry service account"             'grep -q "registry.redhat.io accepts the service account" <<<"$out"'
 check "settings and secrets are mode 600"                    '[ "$(stat -c %a "$ST/settings.env")" = 600 ] && [ "$(stat -c %a "$ST/secrets.env")" = 600 ]'
+check "SonarQube password has a special character"           '( . "$ST/secrets.env"; [[ $SONAR_PASSWORD =~ [^a-zA-Z0-9] && ${#SONAR_PASSWORD} -ge 12 ]] )'
+sed -i "s/^SONAR_PASSWORD=.*/SONAR_PASSWORD=PqOldPasswordNoSpecial7x/" "$ST/secrets.env"; init >/dev/null
+check "a password from an older kit is upgraded, once"       'init >/dev/null; [ "$(grep -c "^SONAR_PASSWORD=PqOldPasswordNoSpecial7x-S$" "$ST/secrets.env")" = 1 ]'
 check "registry user with | is stored shell-safe"            '( . "$ST/settings.env"; [ "$REGISTRY_USERNAME" = "11009103|aap-pqc" ] )'
 check "generated passwords: 22 chars, upper+lower+digit"     '( . "$ST/secrets.env"; [ ${#WINDOWS_PASSWORD} = 22 ] && [[ $BIGIP_PASSWORD =~ [A-Z] && $BIGIP_PASSWORD =~ [a-z] && $BIGIP_PASSWORD =~ [0-9] ]] )'
 out="$(BAD_REGISTRY=1 PQC_REGISTRY_USERNAME=x PQC_REGISTRY_PASSWORD=y bash -c 'rm -f "'"$ST"'/settings.env"; printf "n\n" | ./aws/aap-pqc-lab.sh init' 2>&1)"
@@ -48,6 +75,23 @@ check "a wrong registry token is refused at init"            'grep -q "refused t
 init >/dev/null
 
 echo "[lab] guard rails before building"
+cp "$HOME/manifest_aap.zip" "$ROOT/good.zip"
+mkman "$HOME/manifest_aap.zip" empty; out="$(lab plan)"
+check "manifest with no subscriptions: stops before building" 'grep -q "manifest_aap.zip contains no subscriptions" <<<"$out" && grep -q "management/subscription_allocations, Subscriptions tab >" <<<"$out" && grep -q "press Enter at the manifest question" <<<"$out" && grep -q "run ./aws/aap-pqc-lab.sh init" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log" && ! grep -q "stopped at line" <<<"$out"'
+out="$(lab up)"
+check "up refuses it too, before creating anything"          'grep -q "contains no subscriptions" <<<"$out" && ! grep -q "cloudformation deploy\\|create-key-pair" "$SIM/aws.log"'
+mkman "$HOME/manifest_aap.zip" expired; out="$(lab plan)"
+check "expired AAP subscription: says so"                    'grep -q "has no active Ansible Automation Platform subscription; it holds: Red Hat Ansible Automation Platform, Standard (100 Managed Nodes) (expired 2024-06-30)" <<<"$out"'
+mkman "$HOME/manifest_aap.zip" other; out="$(lab plan)"
+check "RHEL-only manifest: says it is not AAP"               'grep -q "Red Hat Enterprise Linux Server, Premium (not Ansible Automation Platform)" <<<"$out"'
+printf 'junk' > "$HOME/manifest_aap.zip"; out="$(lab plan)"
+check "a file that is not a zip: clear message"              'grep -q "is not a readable subscription manifest" <<<"$out" && ! grep -q "Traceback" <<<"$out"'
+mkman "$HOME/manifest_aap.zip" empty; cp "$ROOT/good.zip" "$HOME/manifest_new.zip"
+out="$(printf '%s\nn\n' "$HOME/manifest_new.zip" | PQC_REGISTRY_USERNAME='11009103|aap-pqc' PQC_REGISTRY_PASSWORD='eyJhbGciOi.payload_sig-x' PQC_BROWSER_IP=198.18.7.7 lab init)"
+check "init with the empty manifest saved asks for the new one" 'grep -q "contains no subscriptions" <<<"$out" && grep -q "Fix: open it at https://access.redhat.com/management/subscription_allocations" <<<"$out" && grep -q "manifest: ~/manifest_new.zip (Red Hat Ansible" <<<"$out" && grep -q "^AAP_MANIFEST=.*manifest_new.zip" "$ST/settings.env"'
+cp "$ROOT/good.zip" "$HOME/manifest_aap.zip"; PQC_AAP_MANIFEST="$HOME/manifest_aap.zip" init >/dev/null; rm -f "$HOME/manifest_new.zip"
+out="$(lab plan)"
+check "a good manifest passes plan"                          'grep -q "manifest: Red Hat Ansible Automation Platform, Premium" <<<"$out" && grep -q "plan complete" <<<"$out"'
 out="$(PRIVATE_REPO=1 lab up)"
 check "a private/unpushed repo stops the build early"        'grep -q "AAP cannot read https://github.com/mshaqi/AAP-PQC.git" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log"'
 out="$(NOT_SUBSCRIBED=1 lab up)"
@@ -99,11 +143,16 @@ check "CaC ran in the supported EE with the bootstrap"       'grep -q "ee-suppor
 check "CaC secrets: lab key, BIG-IP password, tools IP, git" 'python3 -c "import json;s=json.load(open(\"$SIM/last-secrets.json\"));assert s[\"pqc_secret_bigip_password\"] and \"pqc_secret_ipsec_psk\" not in s and s[\"pqc_public_tools\"]==\"198.51.100.11\" and s[\"pqc_git_url\"]==\"https://github.com/mshaqi/AAP-PQC.git\" and s[\"pqc_green_deployed\"] is False"'
 check "secrets.yml deleted from the AAP host after CaC"      '[ ! -e "$SIM/hosts/aap/aap/pqc/repo/casc/secrets.yml" ]'
 check "secrets never logged by ssh/scp command lines"        '( . "$ST/secrets.env"; ! grep -q "$WINDOWS_PASSWORD\|$BIGIP_PASSWORD\|$AAP_ADMIN_PASSWORD" "$SIM/ssh.log" )'
+st="$SIM/hosts/aap/aap/aap/controller/etc/settings.py"
+check "installer's slirp4netns now pasta, SELinux option kept" 'grep -q "slirp4netns replaced by pasta in the controller settings" <<<"$out" && ! grep -q slirp4netns "$st" && grep -q "^DEFAULT_CONTAINER_RUN_OPTIONS = \[\"--network\", \"pasta\", \"--security-opt\", \"label=level:s0:c100,c200\"\]" "$st" && grep -q slirp4netns "$st.pqc-orig"'
+check "controller task and web restarted, then answered"     '[ "$(remote "\",\".join(sorted(s[\"restarts\"]))")" = "automation-controller-task,automation-controller-web" ] && grep -q "controller answers again with the new job settings" <<<"$out"'
+check "the manifest activated AAP (subscription named)"     'grep -q "AAP subscription: Red Hat Ansible Automation Platform, Premium (100 Managed Nodes)" <<<"$out"'
 check "bootstrap workflow checked and urls printed"          'grep -q "bootstrap workflow successful" <<<"$out" && grep -q "AAP 2.7 UI        https://198.51.100.10/" <<<"$out" && grep -q "Reports           https://198.51.100.11/reports/" <<<"$out"'
-check "check rows: WinRM, BIG-IP, AAP, CaC, reports"         'grep -q "\[PASS\] Windows WinRM from the AAP host" <<<"$out" && grep -q "\[PASS\] BIG-IP iControl REST from the AAP host" <<<"$out" && grep -Eq "\[PASS\] AAP configuration \(as code\) +5 workflows, 28 job templates" <<<"$out" && grep -q "\[PASS\] Reports site" <<<"$out"'
+check "check rows: WinRM, BIG-IP, AAP, CaC, reports"         'grep -q "\[PASS\] Job container network" <<<"$out" && grep -q "\[PASS\] Windows WinRM from the AAP host" <<<"$out" && grep -q "\[PASS\] BIG-IP iControl REST from the AAP host" <<<"$out" && grep -Eq "\[PASS\] AAP configuration \(as code\) +5 workflows, 28 job templates" <<<"$out" && grep -q "\[PASS\] Reports site" <<<"$out"'
 out="$(lab up)"
 check "second up: AAP not reinstalled, AMIs kept"           'grep -q "AAP 2.7 is already installed and answering" <<<"$out" && grep -q "keeping its AMIs" <<<"$out" && grep -q "RESULT: READY" <<<"$out"'
 check "second up: BIG-IP password kept"                      'grep -q "BIG-IP admin password already set" <<<"$out"'
+check "second up: job network already fixed, no restart"     'grep -q "job containers: no slirp4netns in the controller settings" <<<"$out" && [ "$(remote "len(s[\"restarts\"])")" = 2 ]'
 
 echo "[lab] day 2"
 out="$(MYIP=198.18.0.5 lab check)"
@@ -155,8 +204,36 @@ world; init >/dev/null
 out="$(FAKE_BIGIP_NO_IID=1 FAKE_BIGIP_NO_SSH=1 timeout 60 ./aws/aap-pqc-lab.sh up 2>&1)"
 check "neither works: stops before AAP with where to look"   'grep -q "could not set the BIG-IP admin password" <<<"$out" && grep -q "Get system log" <<<"$out" && ! grep -q "RESULT: READY" <<<"$out"'
 world; init >/dev/null
+out="$(CASC_FAIL=1 lab up)"
+check "a configuration error is shown in full, with the log"  'grep -q "fatal: \[localhost\]: FAILED!" <<<"$out" && grep -q "msg: |-" <<<"$out" && grep -q "username. is undefined" <<<"$out" && grep -q "less ~/pqc/casc.log" <<<"$out" && [ -f "$SIM/hosts/aap/aap/pqc/casc.log" ]'
+out="$(lab casc)"
+check "casc after the fix completes"                         'grep -q "AAP configured: 5 workflows" <<<"$out"'
+world; init >/dev/null
 out="$(BOOTSTRAP_RESULT=failed lab up)"
-check "bootstrap failure is reported with where to look"     'grep -q "bootstrap workflow ended .failed." <<<"$out"'
+check "bootstrap failure is reported with where to look"     'grep -q "bootstrap workflow ended .failed." <<<"$out" && grep -q "failed job: PQC | Lab | 1 Setup tools (id 77)" <<<"$out" && grep -A2 "SonarQube accepted the password" <<<"$out" | grep -q "msg: refused"'
+
+echo "[lab] no manifest: activate AAP in its own subscription screen"
+world; rm -f "$HOME/manifest_aap.zip"
+out="$(printf '\nn\n' | PQC_REGISTRY_USERNAME='11009103|aap-pqc' PQC_REGISTRY_PASSWORD='eyJhbGciOi.payload_sig-x' PQC_BROWSER_IP=198.18.7.7 lab init)"
+check "init: Enter at the manifest question means no manifest" 'grep -q "no manifest: you activate AAP with your Red Hat login" <<<"$out" && grep -q "^AAP_MANIFEST=none$" "$ST/settings.env" && ! grep -q "not found" <<<"$out"'
+out="$(lab plan)"
+check "plan: activation comes after the install"             'grep -q "no manifest: after the install you activate AAP" <<<"$out" && grep -q "plan complete" <<<"$out"'
+world; init >/dev/null
+out="$(PQC_SKIP_BIGIP=1 INSTALL_FAIL=1 lab up)"
+check "(a failed install left a manifest on the AAP host)"   '[ -f "$SIM/hosts/aap/aap/pqc/manifest.zip" ]'
+out="$(PQC_AAP_MANIFEST=none init)"
+check "PQC_AAP_MANIFEST=none init switches to no manifest"   'grep -q "^AAP_MANIFEST=none$" "$ST/settings.env"'
+out="$(PQC_SKIP_BIGIP=1 lab up)"
+inv="$(ls "$SIM"/hosts/aap/aap/pqc/ansible-automation-platform-containerized-setup-*/inventory-pqc)"
+check "up installs without the manifest (old one removed)"   'grep -q "AAP installed" <<<"$out" && [ ! -f "$SIM/hosts/aap/aap/pqc/manifest.zip" ] && ! grep -q "^controller_license_file" "$inv"'
+check "then stops and says how to activate, nothing configured" 'grep -q "ACTION NEEDED" <<<"$out" && grep -q "https://198.51.100.10/" <<<"$out" && grep -q "Service Account tab" <<<"$out" && grep -q "PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up" <<<"$out" && ! grep -q "Configuring AAP as code" <<<"$out" && ! grep -q "stopped at line" <<<"$out" && ! ( . "$ST/secrets.env"; grep -q "$AAP_ADMIN_PASSWORD" <<<"$out" )'
+out="$(lab check)"
+check "check shows the missing subscription"                 'grep -q "\[FAIL\] AAP subscription" <<<"$out" && grep -q "SKIP.*AAP configuration (as code)" <<<"$out"'
+out="$(lab casc)"
+check "casc also waits for the subscription"                 'grep -q "ACTION NEEDED" <<<"$out" && grep -q "./aws/aap-pqc-lab.sh casc" <<<"$out"'
+python3 -c "import json;f='$SIM/remote.json';s=json.load(open(f));s['licensed']='Red Hat Ansible Automation Platform, Standard (100 Managed Nodes)';json.dump(s,open(f,'w'))"
+out="$(PQC_SKIP_BIGIP=1 lab up)"
+check "after activation, up continues and ends READY"        'grep -q "AAP 2.7 is already installed and answering" <<<"$out" && grep -q "AAP subscription: Red Hat Ansible Automation Platform, Standard" <<<"$out" && grep -q "\[PASS\] AAP subscription" <<<"$out" && grep -q "RESULT: READY" <<<"$out"'
 
 echo "[lab] clean"
 world; init >/dev/null; lab up >/dev/null

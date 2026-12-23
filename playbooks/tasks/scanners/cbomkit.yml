@@ -85,7 +85,7 @@
 - name: CBOMkit | run CBOMkit-theia
   ansible.builtin.shell: |
     d='{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit'
-    podman run --rm -v "$d/material":/scan:ro,Z {{ pqc_cbomkit_image }} dir /scan > "$d/cbom.json" 2> "$d/cbomkit.log"
+    podman run --rm -v "$d/material":/scan:ro,Z {{ pqc_cbomkit_image }} dir /scan --spec-version 1.6 > "$d/cbom.json" 2> "$d/cbomkit.log"
     rc=$?
     if [ $rc -ne 0 ] || ! jq -e '.bomFormat' "$d/cbom.json" >/dev/null 2>&1; then
       echo '{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}' > "$d/cbom.json"

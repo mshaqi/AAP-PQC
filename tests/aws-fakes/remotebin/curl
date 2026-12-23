@@ -55,7 +55,18 @@ elif "/api/controller/v2/" in url:
     path = urllib.parse.urlparse(url)
     qs = urllib.parse.parse_qs(path.query)
     p = path.path.split("/api/controller/v2")[1]
-    if p == "/workflow_job_templates/" and "name__startswith" in qs: body = {"count": remote.get("wf", 0)}
+    if p == "/jobs/" and "status__in" in qs:
+        body = {"results": [{"id": 77, "name": "PQC | Lab | 1 Setup tools"}] if remote.get("bootstrap") == "failed" else []}
+    elif p == "/jobs/77/stdout/":
+        print("TASK [Packages] ***\nok: [tools-server]\nTASK [SonarQube accepted the password] ***\nfatal: [tools-server]: FAILED! =>\n    msg: refused\n\nPLAY RECAP ***"); sys.exit(0)
+    elif p == "/settings/jobs/":
+        import ast
+        src = open(os.path.join(os.environ["HOME"], "aap", "controller", "etc", "settings.py")).read()
+        line = [l for l in src.splitlines() if l.startswith("DEFAULT_CONTAINER_RUN_OPTIONS")][0]
+        body = {"DEFAULT_CONTAINER_RUN_OPTIONS": ast.literal_eval(line.split("=", 1)[1].split("#")[0].strip())}
+    elif p == "/config/":
+        body = {"license_info": {"valid_key": True, "subscription_name": remote["licensed"]} if remote.get("licensed") else {}}
+    elif p == "/workflow_job_templates/" and "name__startswith" in qs: body = {"count": remote.get("wf", 0)}
     elif p == "/job_templates/" and "name__startswith" in qs: body = {"count": remote.get("jt", 0)}
     elif p == "/workflow_jobs/" and qs.get("name") == ["PQC | Lab | Bootstrap"]:
         body = {"results": [{"status": remote.get("bootstrap")}]} if remote.get("bootstrap") else {"results": []}
