@@ -25,11 +25,16 @@
 #   PQC_STACK=aap-pqc-lab         CloudFormation stack name
 #   PQC_ADMIN_CIDR=1.2.3.4/32     where this script runs (default: detected public IP)
 #   PQC_RHEL_AMI / PQC_WINDOWS_AMI / PQC_BIGIP_AMI   use these AMIs instead of looking them up
+#   PQC_SKIP_BIGIP=1              build without the F5 BIG-IP (network platform); run up again later to add it
+#   PQC_AAP_TYPE / PQC_TOOLS_TYPE / PQC_TARGET_TYPE / PQC_WINDOWS_TYPE   other EC2 instance types
 #   PQC_GIT_URL / PQC_GIT_BRANCH  repository AAP syncs (default: this clone's origin, main)
 #   PQC_ASSUME_YES=1              do not ask before deleting in "clean"
 #   PQC_STATE_DIR=~/.aap-pqc-lab  where the lab key, settings and generated passwords are kept
 # ---------------------------------------------------------------------------
-set -euo pipefail
+set -Eeuo pipefail
+# Never stop silently: any unexpected failure names the line and command.
+# shellcheck disable=SC2154  # rc is assigned inside the trap string
+trap 'rc=$?; [ "$BASH_SUBSHELL" -eq 0 ] && case "$BASH_COMMAND" in return*|exit*) false ;; esac && printf "%sERROR:%s stopped at line %s (%s, exit %s). Paste this line when asking for help.\n" "${R:-}" "${O:-}" "$LINENO" "$BASH_COMMAND" "$rc" >&2' ERR
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
@@ -261,10 +266,18 @@ stack_status() {
 stack_live() { case "$(stack_status)" in ""|ROLLBACK_COMPLETE|DELETE_COMPLETE) return 1 ;; *) return 0 ;; esac; }
 
 find_rhel_ami() {  # find_rhel_ami <major> <minor> : newest Red Hat PAYG (Hourly2) x86_64 image of that minor
+  # Release images are named RHEL-10.3.0_HVM_GA-<date>-x86_64-0-Hourly2-GP3, later refreshes RHEL-10.3.0_HVM-<date>-...;
+  # beta images (_HVM_BETA-) are skipped.
   awsr ec2 describe-images --owners "$REDHAT_OWNER" \
-    --filters "Name=name,Values=RHEL-$1.$2.*_HVM-*Hourly2*" "Name=architecture,Values=x86_64" "Name=state,Values=available" \
+    --filters "Name=name,Values=RHEL-$1.$2.*_HVM*Hourly2*" "Name=architecture,Values=x86_64" "Name=state,Values=available" \
     --query 'Images[].[CreationDate,ImageId,Name]' --output text \
-    | grep -vi beta | sort | tail -n 1 | cut -f2-
+    | { grep -vi beta || true; } | sort | tail -n 1 | cut -f2-
+}
+
+rhel_newest() {  # the newest RHEL 10 pay-as-you-go image names in this region (for the error message)
+  awsr ec2 describe-images --owners "$REDHAT_OWNER" \
+    --filters "Name=name,Values=RHEL-10.*_HVM*Hourly2*" "Name=architecture,Values=x86_64" "Name=state,Values=available" \
+    --query 'Images[].Name' --output text 2>/dev/null | tr '\t' '\n' | { grep -vi beta || true; } | sort -V | tail -n 2 | tr '\n' ' ' || true
 }
 
 bigip_candidates() {  # F5 BIG-IP VE pay-as-you-go x86_64 images, 17.5.1 or later: <ami>\t<name>, best first
@@ -307,7 +320,8 @@ pick_amis() {
     if [ -n "${PQC_RHEL_AMI:-}" ]; then RHEL_AMI="$PQC_RHEL_AMI"
     else
       row="$(find_rhel_ami 10 3)"
-      [ -n "$row" ] || die "no RHEL 10.3 pay-as-you-go AMI in $REGION. Set PQC_RHEL_AMI=ami-..."
+      [ -n "$row" ] || die "no RHEL 10.3 pay-as-you-go AMI in $REGION (newest RHEL 10 here: $(rhel_newest)).
+       Try another region (switch the console region, open CloudShell there), or set PQC_RHEL_AMI=ami-..."
       RHEL_AMI="$(printf '%s' "$row" | cut -f1)"; ok "RHEL AMI: $RHEL_AMI  $(printf '%s' "$row" | cut -f2)"
     fi
     if [ -n "${PQC_WINDOWS_AMI:-}" ]; then WIN_AMI="$PQC_WINDOWS_AMI"
@@ -329,20 +343,66 @@ pick_amis() {
   fi
 }
 
-mp_dry_run() {  # mp_dry_run <ami> <type> -> ok | optin | type | other:<first error line>   (nothing is launched)
-  local out
-  out="$(awsr ec2 run-instances --dry-run --image-id "$1" --instance-type "$2" --count 1 2>&1 || true)"
+DRY_SUBNET=""
+dry_subnet() {  # test launches need a subnet when the account has no default VPC (sandbox accounts often don't)
+  local def
+  def="$(awsr ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text 2>/dev/null || true)"
+  if [ -z "$def" ] || [ "$def" = None ]; then
+    DRY_SUBNET="$(awsr ec2 describe-subnets --query 'Subnets[0].SubnetId' --output text 2>/dev/null || true)"
+    [ "$DRY_SUBNET" = None ] && DRY_SUBNET=""
+  fi
+  return 0
+}
+
+mp_dry_run() {  # mp_dry_run <ami> <type> -> ok | optin | type | denied:<reason> | other:<first error line>  (nothing is launched)
+  local out net=()
+  [ -n "$DRY_SUBNET" ] && net=(--subnet-id "$DRY_SUBNET")
+  out="$(awsr ec2 run-instances --dry-run --image-id "$1" --instance-type "$2" --count 1 "${net[@]}" 2>&1 || true)"
   case "$out" in
     *DryRunOperation*) echo ok ;;
     *OptInRequired*) echo optin ;;
     *Unsupported*|*InvalidParameterCombination*) echo type ;;
+    *UnauthorizedOperation*) echo "denied:${out%%$'\n'*}" ;;
     *) echo "other:${out%%$'\n'*}" ;;
   esac
 }
 
+lab_types() {  # label, AMI and instance type of every lab machine besides the BIG-IP
+  printf 'AAP-host %s %s\ntools-server %s %s\nrhel10 %s %s\nwin2025 %s %s\n' \
+    "$RHEL_AMI" "${PQC_AAP_TYPE:-r6i.xlarge}" "$RHEL_AMI" "${PQC_TOOLS_TYPE:-m6i.xlarge}" \
+    "$RHEL_AMI" "${PQC_TARGET_TYPE:-t3.medium}" "$WIN_AMI" "${PQC_WINDOWS_TYPE:-t3.large}"
+}
+
+check_instance_types() {  # sandbox accounts can restrict instance types or launches; find out before building
+  local label ami type r bad="" unknown=""
+  stack_live && return 0
+  while read -r label ami type; do
+    r="$(mp_dry_run "$ami" "$type")"
+    case "$r" in
+      ok) ;;
+      type) bad="$bad
+       $label: $type is not offered with this image in $REGION" ;;
+      denied:*) bad="$bad
+       $label: $type refused: ${r#denied:}" ;;
+      optin) bad="$bad
+       $label: the image needs a Marketplace subscription" ;;
+      *) unknown="$unknown $label" ;;
+    esac
+  done < <(lab_types)
+  [ -z "$bad" ] || die "this account cannot launch every lab machine:$bad
+       Ask the account owner to allow it, or pick other types, e.g. PQC_AAP_TYPE=m6i.2xlarge ./aws/aap-pqc-lab.sh plan"
+  [ -z "$unknown" ] && ok "instance types allowed: AAP ${PQC_AAP_TYPE:-r6i.xlarge}, tools ${PQC_TOOLS_TYPE:-m6i.xlarge}, rhel10 ${PQC_TARGET_TYPE:-t3.medium}, Windows ${PQC_WINDOWS_TYPE:-t3.large}"
+  [ -z "$unknown" ] || warn "could not test the instance types for:$unknown (the stack shows any problem)"
+}
+
 check_marketplace() {  # choose the BIG-IP image: 17.5.1+ that this account's Marketplace subscription can launch
-  local rows a t r name optin=0 notype=0 other=""
-  BIGIP_TYPE="$(stack_param BigIpInstanceType)"; [ -n "$BIGIP_TYPE" ] && [ "$BIGIP_TYPE" != None ] && return 0
+  local rows a t r name optin=0 notype=0 other="" denied=""
+  if [ "${PQC_SKIP_BIGIP:-}" = 1 ]; then
+    BIGIP_AMI=""; BIGIP_TYPE=m5.xlarge
+    warn "PQC_SKIP_BIGIP=1: building without the F5 BIG-IP (network platform). Run up again without it to add it later."
+    return 0
+  fi
+  if [ -n "$BIGIP_AMI" ] && stack_live; then BIGIP_TYPE="$(stack_param BigIpInstanceType)"; return 0; fi   # keep the existing one
   if [ -n "$BIGIP_AMI" ]; then rows="$BIGIP_AMI"$'\t'"(PQC_BIGIP_AMI)"
   else
     rows="$(bigip_candidates)"
@@ -357,10 +417,13 @@ check_marketplace() {  # choose the BIG-IP image: 17.5.1+ that this account's Ma
             ok "F5 Marketplace subscription active (instance type $t)"; return 0 ;;
         optin) optin=$((optin + 1)); break ;;
         type) notype=$((notype + 1)) ;;
+        denied:*) [ -n "$denied" ] || denied="$t: ${r#denied:}" ;;
         *) [ -n "$other" ] || other="$a $t ${r#other:}" ;;
       esac
     done
   done
+  [ -n "$denied" ] && die "this account may not launch the F5 BIG-IP ($denied).
+       Use an account that allows it, or build without the network platform: PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up"
   if [ -n "$other" ]; then   # the dry run itself failed (permissions, throttling): fall back to the first image
     BIGIP_AMI="$(printf '%s\n' "$rows" | head -n 1 | cut -f1)"; BIGIP_TYPE=m5.xlarge
     warn "could not dry-run the BIG-IP here ($other); using $BIGIP_AMI on $BIGIP_TYPE.
@@ -370,13 +433,16 @@ check_marketplace() {  # choose the BIG-IP image: 17.5.1+ that this account's Ma
   [ "$optin" -gt 0 ] && die "this AWS account cannot launch any F5 BIG-IP pay-as-you-go image yet.
        AWS Marketplace > Manage subscriptions: 'F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps)' must be active
        (or Discover products > search 'F5 BIG-IP Virtual Edition PAYG 25Mbps' > View purchase options > Subscribe).
-       Wait until it shows an agreement in Manage subscriptions (1-5 min), then run plan again."
+       Wait until it shows an agreement in Manage subscriptions (1-5 min), then run plan again.
+       A license shared from another AWS account only counts in the account it was granted to ($(awsr sts get-caller-identity --query Account --output text 2>/dev/null || echo this one) here).
+       Or build without the network platform: PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up"
   die "no F5 BIG-IP 17.5.1+ image here runs on m5.xlarge, m6i.xlarge or c5.xlarge in $REGION ($notype refused). Set PQC_BIGIP_AMI to another image."
 }
 
 check_quota() {  # the lab needs 16 vCPUs (18 with the green image) of "Running On-Demand Standard" instances
   local need=16 q
   [ -n "$GREEN_AMI" ] && need=18
+  [ -n "$BIGIP_AMI" ] || need=$((need - 4))
   stack_live && return 0
   q="$(awsr service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value --output text 2>/dev/null || true)"
   case "$q" in
@@ -436,14 +502,19 @@ deploy_stack() {  # deploy_stack [reason]
     ""|CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;;
     *) die "stack $STACK is $status. Wait for it to finish (CloudFormation console), then run up again." ;;
   esac
-  say "${1:-Creating or updating the lab stack (VPC, 6 instances). First time about 6 minutes...}"
+  local TYPE_PARAMS=()
+  [ -n "${PQC_AAP_TYPE:-}" ] && TYPE_PARAMS+=("AapInstanceType=$PQC_AAP_TYPE")
+  [ -n "${PQC_TOOLS_TYPE:-}" ] && TYPE_PARAMS+=("ToolsInstanceType=$PQC_TOOLS_TYPE")
+  [ -n "${PQC_TARGET_TYPE:-}" ] && TYPE_PARAMS+=("TargetInstanceType=$PQC_TARGET_TYPE")
+  [ -n "${PQC_WINDOWS_TYPE:-}" ] && TYPE_PARAMS+=("WindowsInstanceType=$PQC_WINDOWS_TYPE")
+  say "${1:-Creating or updating the lab stack (VPC, 5-6 instances). First time about 6 minutes...}"
   awsr cloudformation deploy --stack-name "$STACK" --template-file "$HERE/aap-pqc-lab.yaml" \
     --no-fail-on-empty-changeset --tags "Project=$PROJECT_TAG" \
     --parameter-overrides \
       "KeyName=$KEY_NAME" "AdminCidr=$ADMIN_CIDR" "BrowserCidr=${BROWSER_IP:+$BROWSER_IP/32}" \
       "RhelAmiId=$RHEL_AMI" "RhelRootDevice=$RHEL_ROOT" "GreenAmiId=$GREEN_AMI" "GreenRootDevice=$GREEN_ROOT" \
       "WindowsAmiId=$WIN_AMI" "BigIpAmiId=$BIGIP_AMI" "BigIpInstanceType=$BIGIP_TYPE" \
-      "WindowsPassword=$WINDOWS_PASSWORD" >/dev/null \
+      "WindowsPassword=$WINDOWS_PASSWORD" "${TYPE_PARAMS[@]}" >/dev/null \
     || die "stack deploy failed. CloudFormation console > $STACK > Events shows which resource and why."
   ok "stack $STACK: $(stack_status)"
 }
@@ -507,6 +578,8 @@ wait_port_from_aap() {  # wait_port_from_aap <url> <label> <minutes>
   done
   die "$2 did not answer at $1 within $3 minutes"
 }
+
+bigip_deployed() { local a; a="$(stack_param BigIpAmiId)"; [ -n "$a" ] && [ "$a" != None ]; }
 
 bigip_rest() {  # bigip_rest <user:password> <path> [curl config lines...] : iControl REST, run on the AAP host.
   # Credentials and request bodies go to curl on stdin (--config -), never on a command line.
@@ -598,7 +671,8 @@ install_aap() {
 
 secrets_yaml() {  # JSON is YAML: no quoting surprises in keys or passwords
   local tools_ip; tools_ip="$(stack_out ToolsPublicIp)"
-  KEY="$(cat "$KEY_FILE")" GIT_URL="$(git_url)" GIT_BRANCH="$(git_branch)" TOOLS="$tools_ip" GREEN="${GREEN_AMI:+true}" \
+  local bigip=""; bigip_deployed && bigip=true
+  KEY="$(cat "$KEY_FILE")" GIT_URL="$(git_url)" GIT_BRANCH="$(git_branch)" TOOLS="$tools_ip" GREEN="${GREEN_AMI:+true}" BIGIP="$bigip" \
   python3 - <<'PY'
 import json, os
 e = os.environ
@@ -617,6 +691,7 @@ print(json.dumps({
     "pqc_git_branch": e["GIT_BRANCH"],
     "pqc_public_tools": e["TOOLS"],
     "pqc_green_deployed": e.get("GREEN") == "true",
+    "pqc_bigip_deployed": e.get("BIGIP") == "true",
 }, indent=1))
 PY
 }
@@ -651,17 +726,17 @@ apply_casc() {  # apply_casc [bootstrap]
 cmd_plan() {  # every check "up" makes before it creates anything; creates nothing
   need_tools; whoami_aws; load_settings
   check_git_public
-  pick_amis; check_marketplace; check_quota
+  pick_amis; dry_subnet; check_instance_types; check_marketplace; check_quota
   say "Plan: ./aws/aap-pqc-lab.sh up would build stack $STACK in $REGION with"
   printf '      RHEL 10.3   %s (AAP, tools, rhel10)\n      Windows     %s\n      F5 BIG-IP   %s on %s\n      Green       %s\n' \
-    "$RHEL_AMI" "$WIN_AMI" "$BIGIP_AMI" "$BIGIP_TYPE" "${GREEN_AMI:-not yet (lab builds without it)}"
+    "$RHEL_AMI" "$WIN_AMI" "${BIGIP_AMI:-skipped (PQC_SKIP_BIGIP=1)}" "$BIGIP_TYPE" "${GREEN_AMI:-not yet (lab builds without it)}"
   ok "plan complete: nothing was created"
 }
 
 cmd_up() {
   need_tools; whoami_aws; load_settings; ensure_secrets
   check_git_public
-  pick_amis; check_marketplace; check_quota; ensure_key_pair; admin_cidr
+  pick_amis; dry_subnet; check_instance_types; check_marketplace; check_quota; ensure_key_pair; admin_cidr
   ok "lab reachable from this shell ($ADMIN_CIDR)${BROWSER_IP:+ and your laptop ($BROWSER_IP/32)}"
   deploy_stack
   write_ssh_config
@@ -678,8 +753,12 @@ cmd_up() {
     else warn "FIPS + PIV host: FIPS mode is OFF (was 'Enable FIPS mode' set in Image Builder?)"; fi
   fi
   wait_port_from_aap "https://$WIN_IP:5986/wsman" "Windows Server 2025 (WinRM over HTTPS)" 25
-  wait_port_from_aap "https://$BIGIP_IP:8443/" "F5 BIG-IP (iControl REST, 8443)" 20
-  ensure_bigip_admin
+  if bigip_deployed; then
+    wait_port_from_aap "https://$BIGIP_IP:8443/" "F5 BIG-IP (iControl REST, 8443)" 20
+    ensure_bigip_admin
+  else
+    info "no F5 BIG-IP in this lab (PQC_SKIP_BIGIP=1): the network workflow has nothing to run on"
+  fi
   install_aap
   apply_casc bootstrap
   run_checks || die "the lab is not ready (see the FAIL line above)"
@@ -758,8 +837,7 @@ ${G}${B}AAP-PQC lab${O}  ($STACK, $REGION)
   AAP 2.7 UI        https://$aap/            user admin  (password: ./aws/aap-pqc-lab.sh secrets)
   Reports           https://$tools/reports/  (index of every run, per platform; CBOMs and signed evidence)
   SonarQube         https://$tools/sonar/    user admin
-  BIG-IP GUI        https://$bigip:8443/      user admin
-  BIG-IP demo site  https://$bigip/           (TLS 1.3 virtual server; hybrid ML-KEM after the network remediation)
+$( [ -n "$bigip" ] && [ "$bigip" != None ] && printf '  BIG-IP GUI        https://%s:8443/      user admin\n  BIG-IP demo site  https://%s/           (TLS 1.3 virtual server; hybrid ML-KEM after the network remediation)\n' "$bigip" "$bigip")
   Windows RDP       $win:3389                user ansible
   Browser access    ${BROWSER_IP:-${Y}not set${O}: ./aws/aap-pqc-lab.sh myip <your laptop IP>}   (certificates are self-signed)
 
@@ -907,7 +985,7 @@ run_checks() {
     case "$out" in 401|405) row PASS "Windows WinRM from the AAP host" "https://$WIN_IP:5986 (HTTP $out)" ;;
       *) row FAIL "Windows WinRM from the AAP host" "HTTP ${out:-none}" "wait 10 min after first boot; RDP in and check C:\\ProgramData\\aap-pqc" ;; esac
   fi
-  if gate "BIG-IP iControl REST from the AAP host"; then
+  if bigip_deployed && gate "BIG-IP iControl REST from the AAP host"; then
     out="$(bigip_code "admin:${BIGIP_PASSWORD:-}")"
     case "$out" in 200) row PASS "BIG-IP iControl REST from the AAP host" "https://$BIGIP_IP:8443 (admin, HTTP 200)" ;;
       *) row FAIL "BIG-IP iControl REST from the AAP host" "HTTP ${out:-none}" "./aws/aap-pqc-lab.sh up (sets the admin password); EC2 > aap-pqc-bigip > Get system log" ;; esac

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stateful fake AWS CLI for tests/test_aws_lab.sh. State: $SIM/aws.json, log: $SIM/aws.log.
-Knobs (env): NOT_SUBSCRIBED=1 (F5 Marketplace), DRYRUN_DENIED=1, LOW_QUOTA=1, FAIL_CREDS=1, COPY_FAIL=1 (copy-image refused)."""
+Knobs (env): NOT_SUBSCRIBED=1 (F5 Marketplace), DRYRUN_DENIED=1, SCP_DENY_TYPE=<type>, NO_DEFAULT_VPC=1, LOW_QUOTA=1, FAIL_CREDS=1, COPY_FAIL=1 (copy-image refused)."""
 import fnmatch, json, os, re, sys
 
 SIM = os.environ["SIM"]
@@ -31,7 +31,7 @@ if "--region" in args:
 svc, op = args[0], args[1]
 q = opt("--query", "")
 
-ROLES = ["aap", "tools", "rhel", "win", "bigip"]
+ROLES = ["aap", "tools", "rhel", "win"]   # + bigip and green when their AMI parameter is set
 IMAGES_F5 = [
     ("2025-06-01T00:00:00.000Z", "ami-f5best1751", "F5 BIGIP-17.5.1-0.0.6 PAYG-Best 25Mbps-250601101500"),
     ("2025-09-16T00:00:00.000Z", "ami-f5best1752", "F5 BIGIP-17.5.1.2-0.0.5 PAYG-Best 25Mbps-250916015527"),
@@ -42,10 +42,10 @@ IMAGES_F5 = [
     ("2026-06-01T00:00:00.000Z", "ami-f5byol2110", "F5 BIGIP-21.1.0-0.0.12 BYOL-All Modules 1Boot Loc-260601101500"),
     ("2026-06-01T00:00:00.000Z", "ami-f5byolbest", "F5 BIGIP-21.1.0-0.0.12 BYOL-Best 25Mbps-260601101500"),
 ]
-SUBSCRIBED = {"ami-f5best1751", "ami-f5best1752", "ami-f5best2110", "ami-rhel103", "ami-win2025"}
+SUBSCRIBED = {"ami-f5best1751", "ami-f5best1752", "ami-f5best2110", "ami-rhel103", "ami-rhel103ga", "ami-win2025"}
 OUTKEYS = {"AapInstanceId": "aap", "ToolsInstanceId": "tools", "RhelInstanceId": "rhel", "GreenInstanceId": "green",
            "WindowsInstanceId": "win", "BigIpInstanceId": "bigip"}
-REQUIRED = ["KeyName", "AdminCidr", "RhelAmiId", "WindowsAmiId", "BigIpAmiId", "BigIpInstanceType", "WindowsPassword"]
+REQUIRED = ["KeyName", "AdminCidr", "RhelAmiId", "WindowsAmiId", "BigIpInstanceType", "WindowsPassword"]
 
 if (svc, op) == ("sts", "get-caller-identity"):
     if os.environ.get("FAIL_CREDS"): err("Unable to locate credentials", 255)
@@ -56,7 +56,7 @@ elif (svc, op) == ("ec2", "describe-images"):
     if "--image-ids" in args:
         ids = args[args.index("--image-ids") + 1:]
         ids = [i for i in ids if not i.startswith("--")][:5]
-        known = {"ami-rhel103": "RHEL-10.3", "ami-win2025": "Win", "ami-f5best2110": "F5 BIGIP-21.1.0-0.0.12 PAYG-Best 25Mbps-260601101500", "ami-green-shared": "composer-api-fips-piv"}
+        known = {"ami-rhel103": "RHEL-10.3", "ami-rhel103ga": "RHEL-10.3", "ami-win2025": "Win", "ami-f5best2110": "F5 BIGIP-21.1.0-0.0.12 PAYG-Best 25Mbps-260601101500", "ami-green-shared": "composer-api-fips-piv"}
         known.update({k: v["name"] for k, v in st["amis"].items()})
         i = ids[0]
         if i not in known: err("InvalidAMIID.NotFound", 254)
@@ -73,11 +73,25 @@ elif (svc, op) == ("ec2", "describe-images"):
         else:
             ids = list(st["amis"]); out(*ids) if ids else None
     elif "309956199498" in line:
-        for r in [("2026-06-01T00:00:00.000Z", "ami-rhel102", "RHEL-10.2.0_HVM-20260601-x86_64-0-Hourly2-GP3"),
-                  ("2026-11-20T00:00:00.000Z", "ami-rhel103", "RHEL-10.3.0_HVM-20261120-x86_64-0-Hourly2-GP3"),
-                  ("2026-12-01T00:00:00.000Z", "ami-rhel103b", "RHEL-10.3.0_HVM_BETA-20261201-x86_64-0-Hourly2-GP3")]:
-            if "RHEL-10.3" in line and "10.3" not in r[2]: continue
-            out(*r)
+        # Red Hat names release images RHEL-x.y.0_HVM_GA-..., later refreshes RHEL-x.y.0_HVM-..., betas _HVM_BETA-
+        if os.environ.get("NO_RHEL103"):
+            rows = [("2026-06-01T00:00:00.000Z", "ami-rhel102", "RHEL-10.2.0_HVM-20260601-x86_64-0-Hourly2-GP3")]
+        elif os.environ.get("RHEL_GA_ONLY"):
+            rows = [("2026-06-01T00:00:00.000Z", "ami-rhel102", "RHEL-10.2.0_HVM-20260601-x86_64-0-Hourly2-GP3"),
+                    ("2026-11-05T00:00:00.000Z", "ami-rhel103ga", "RHEL-10.3.0_HVM_GA-20261105-x86_64-0-Hourly2-GP3"),
+                    ("2026-10-01T00:00:00.000Z", "ami-rhel103b", "RHEL-10.3.0_HVM_BETA-20261001-x86_64-0-Hourly2-GP3")]
+        else:
+            rows = [("2026-06-01T00:00:00.000Z", "ami-rhel102", "RHEL-10.2.0_HVM-20260601-x86_64-0-Hourly2-GP3"),
+                    ("2026-11-05T00:00:00.000Z", "ami-rhel103ga", "RHEL-10.3.0_HVM_GA-20261105-x86_64-0-Hourly2-GP3"),
+                    ("2026-11-20T00:00:00.000Z", "ami-rhel103", "RHEL-10.3.0_HVM-20261120-x86_64-0-Hourly2-GP3"),
+                    ("2026-12-01T00:00:00.000Z", "ami-rhel103b", "RHEL-10.3.0_HVM_BETA-20261201-x86_64-0-Hourly2-GP3")]
+        pat = next((a.split("Values=", 1)[1] for a in args if a.startswith("Name=name,Values=")), "*")
+        sel = [r for r in rows if fnmatch.fnmatchcase(r[2], pat)]
+        if "Images[].Name" in q:
+            out("\t".join(r[2] for r in sel)) if sel else None
+        else:
+            for r in sel:
+                out(*r)
     elif "aws-marketplace" in line:
         # F5 BIG-IP VE: one Marketplace product per bundle and throughput, images named
         # "F5 BIGIP-<version>-<build> PAYG-<Bundle> <throughput>-<stamp>". This account is subscribed to
@@ -86,10 +100,19 @@ elif (svc, op) == ("ec2", "describe-images"):
         for r in IMAGES_F5:
             if fnmatch.fnmatchcase(r[2], pat):
                 out(*r)
+elif (svc, op) == ("ec2", "describe-vpcs") and "is-default" in line:
+    out("None" if os.environ.get("NO_DEFAULT_VPC") else "vpc-default1")
+elif (svc, op) == ("ec2", "describe-subnets"):
+    out("subnet-other1")
 elif (svc, op) == ("ec2", "run-instances"):
+    if os.environ.get("NO_DEFAULT_VPC") and not opt("--subnet-id"):
+        err("An error occurred (VPCIdNotSpecified) when calling the RunInstances operation: No default VPC for this user.")
+    if os.environ.get("SCP_DENY_TYPE") and opt("--instance-type") == os.environ["SCP_DENY_TYPE"]:
+        err("An error occurred (UnauthorizedOperation) when calling the RunInstances operation: You are not authorized to perform this operation. "
+            "User: arn:aws:iam::111122223333:user/hatem is not authorized to perform: ec2:RunInstances with an explicit deny in a service control policy")
     if os.environ.get("DRYRUN_DENIED"):
         err("An error occurred (UnauthorizedOperation) when calling the RunInstances operation: You are not authorized to perform this operation.")
-    if os.environ.get("NOT_SUBSCRIBED") or opt("--image-id") not in SUBSCRIBED:
+    if (os.environ.get("NOT_SUBSCRIBED") and opt("--image-id").startswith("ami-f5")) or opt("--image-id") not in SUBSCRIBED:
         err("An error occurred (OptInRequired) when calling the RunInstances operation: In order to use this AWS Marketplace product you need to accept terms")
     err("An error occurred (DryRunOperation) when calling the RunInstances operation: Request would have succeeded, but DryRun flag is set.")
 elif (svc, op) == ("service-quotas", "get-service-quota"):
@@ -132,12 +155,13 @@ elif (svc, op) == ("cloudformation", "deploy"):
     changed = {k: v for k, v in params.items() if s["params"].get(k) != v}
     s["params"].update(params)
     s.setdefault("updates", []).append(sorted(changed))
-    for role in ROLES + (["green"] if s["params"].get("GreenAmiId") else []):
+    for role in ROLES + (["green"] if s["params"].get("GreenAmiId") else []) + (["bigip"] if s["params"].get("BigIpAmiId") else []):
         if role not in s["inst"]:
             iid = "i-%s%d" % (role, s["n"]); s["inst"][role] = iid
             st["instances"][iid] = {"state": "running", "stack": name, "role": role}
-    if not s["params"].get("GreenAmiId") and "green" in s["inst"]:
-        st["instances"][s["inst"].pop("green")]["state"] = "terminated"
+    for role, param in (("green", "GreenAmiId"), ("bigip", "BigIpAmiId")):
+        if not s["params"].get(param) and role in s["inst"]:
+            st["instances"][s["inst"].pop(role)]["state"] = "terminated"
     save(); out("Successfully created/updated stack - " + name)
 elif (svc, op) == ("cloudformation", "describe-stacks"):
     name = opt("--stack-name")
@@ -151,6 +175,8 @@ elif (svc, op) == ("cloudformation", "describe-stacks"):
         k = m.group(1)
         if k in OUTKEYS:
             out(s["inst"].get(OUTKEYS[k], ""))
+        elif k == "BigIpPublicIp" and "bigip" not in s["inst"]:
+            out("")
         else:
             out({"AapPublicIp": "198.51.100.10", "ToolsPublicIp": "198.51.100.11", "BigIpPublicIp": "198.51.100.20",
                  "WindowsPublicIp": "198.51.100.14", "AdminSecurityGroupId": "sg-admin"}.get(k, ""))

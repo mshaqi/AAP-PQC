@@ -7,7 +7,7 @@ Description: >-
 Metadata:
   cfn-lint:
     config:
-      ignore_checks: [W2506]   # GreenAmiId is optional (empty until the green image exists), so it is a String
+      ignore_checks: [W2506]   # GreenAmiId and BigIpAmiId are optional (empty = not deployed), so they are Strings
 
 Parameters:
   KeyName:
@@ -39,8 +39,9 @@ Parameters:
     Type: AWS::EC2::Image::Id
     Description: Windows Server 2025 English Full Base
   BigIpAmiId:
-    Type: AWS::EC2::Image::Id
-    Description: F5 BIG-IP VE pay-as-you-go (17.5.1 or later) from AWS Marketplace
+    Type: String
+    Default: ""
+    Description: F5 BIG-IP VE pay-as-you-go (17.5.1 or later) from AWS Marketplace (empty = lab without the BIG-IP)
   AapInstanceType:
     Type: String
     Default: r6i.xlarge
@@ -67,6 +68,7 @@ Parameters:
 
 Conditions:
   HasGreen: !Not [!Equals [!Ref GreenAmiId, ""]]
+  HasBigIp: !Not [!Equals [!Ref BigIpAmiId, ""]]
   HasBrowser: !Not [!Equals [!Ref BrowserCidr, ""]]
 
 Mappings:
@@ -335,6 +337,7 @@ Resources:
 
   BigIpInstance:
     Type: AWS::EC2::Instance
+    Condition: HasBigIp
     Properties:
       ImageId: !Ref BigIpAmiId
       InstanceType: !Ref BigIpInstanceType
@@ -358,9 +361,13 @@ Outputs:
     Condition: HasGreen
     Value: !Ref GreenInstance
   WindowsInstanceId: {Value: !Ref WindowsInstance}
-  BigIpInstanceId: {Value: !Ref BigIpInstance}
+  BigIpInstanceId:
+    Condition: HasBigIp
+    Value: !Ref BigIpInstance
   AapPublicIp: {Value: !Ref AapEip}
   ToolsPublicIp: {Value: !Ref ToolsEip}
   AdminSecurityGroupId: {Value: !Ref AdminSecurityGroup}
-  BigIpPublicIp: {Value: !GetAtt BigIpInstance.PublicIp}
+  BigIpPublicIp:
+    Condition: HasBigIp
+    Value: !GetAtt BigIpInstance.PublicIp
   WindowsPublicIp: {Value: !GetAtt WindowsInstance.PublicIp}

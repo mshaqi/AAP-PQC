@@ -51,12 +51,27 @@ echo "[lab] guard rails before building"
 out="$(PRIVATE_REPO=1 lab up)"
 check "a private/unpushed repo stops the build early"        'grep -q "AAP cannot read https://github.com/mshaqi/AAP-PQC.git" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log"'
 out="$(NOT_SUBSCRIBED=1 lab up)"
-check "F5 Marketplace subscription missing: clear fix"       'grep -q "cannot launch any F5 BIG-IP pay-as-you-go image yet" <<<"$out" && grep -q "F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps)" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log"'
+check "F5 Marketplace subscription missing: clear fix"       'grep -q "cannot launch any F5 BIG-IP pay-as-you-go image yet" <<<"$out" && grep -q "F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps)" <<<"$out" && grep -q "only counts in the account it was granted to (111122223333 here)" <<<"$out" && grep -q "PQC_SKIP_BIGIP=1" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log"'
 
 out="$(DRYRUN_DENIED=1 lab plan)"
-check "dry run not allowed: warns, uses the first candidate" 'grep -q "could not dry-run the BIG-IP here" <<<"$out" && grep -q "using ami-f5plus2110 on m5.xlarge" <<<"$out"'
+check "launches not allowed: names the machine and the reason" 'grep -q "this account cannot launch every lab machine" <<<"$out" && grep -q "AAP-host: r6i.xlarge refused" <<<"$out" && ! grep -q "stopped at line" <<<"$out"'
+out="$(SCP_DENY_TYPE=r6i.xlarge lab plan)"
+check "instance type blocked by policy: says which, how to change" 'grep -q "AAP-host: r6i.xlarge refused: .*explicit deny in a service control policy" <<<"$out" && grep -q "PQC_AAP_TYPE=" <<<"$out"'
+out="$(SCP_DENY_TYPE=r6i.xlarge PQC_AAP_TYPE=m6i.2xlarge lab plan)"
+check "PQC_AAP_TYPE picks another type, plan completes"     'grep -q "instance types allowed: AAP m6i.2xlarge" <<<"$out" && grep -q "plan complete" <<<"$out"'
+out="$(SCP_DENY_TYPE=m5.xlarge lab plan)"
+check "BIG-IP type blocked: tries the next type"             'grep -q "F5 Marketplace subscription active (instance type m6i.xlarge)" <<<"$out"'
+out="$(NO_DEFAULT_VPC=1 lab plan)"
+check "no default VPC: test launches use a subnet"           'grep -q "F5 Marketplace subscription active (instance type m5.xlarge)" <<<"$out" && grep -q "plan complete" <<<"$out" && grep -q "subnet-id subnet-other1" "$SIM/aws.log"'
+out="$(NOT_SUBSCRIBED=1 PQC_SKIP_BIGIP=1 lab plan)"
+check "PQC_SKIP_BIGIP=1: plan completes without the BIG-IP"  'grep -q "building without the F5 BIG-IP" <<<"$out" && grep -q "F5 BIG-IP   skipped" <<<"$out" && grep -q "the lab needs 12" <<<"$out" && grep -q "plan complete" <<<"$out"'
 out="$(PQC_BIGIP_AMI=ami-f5good2110 lab plan)"
 check "PQC_BIGIP_AMI not subscribed: subscription message"   'grep -q "cannot launch any F5 BIG-IP pay-as-you-go image yet" <<<"$out"'
+out="$(RHEL_GA_ONLY=1 lab plan)"
+check "RHEL 10.3 release (_HVM_GA) image found, beta skipped" 'grep -q "RHEL AMI: ami-rhel103ga  RHEL-10.3.0_HVM_GA-" <<<"$out" && grep -q "plan complete" <<<"$out"'
+out="$(NO_RHEL103=1 lab plan)"
+check "no RHEL 10.3 in the region: says so and what exists"  'grep -q "no RHEL 10.3 pay-as-you-go AMI in us-east-1 (newest RHEL 10 here: RHEL-10.2.0_HVM-" <<<"$out"'
+check "never a silent stop: every failure names its line"    '! grep -q "stopped at line" <<<"$out"'
 out="$(LOW_QUOTA=1 lab plan)"
 check "vCPU quota too low: stops with the fix"                'grep -q "Request increase (ask for 32)" <<<"$out"'
 out="$(lab plan)"
@@ -64,7 +79,7 @@ check "plan: picks AMIs, checks quota, creates nothing"       'grep -q "plan com
 
 echo "[lab] build"
 out="$(lab up)"
-check "up ends READY"                                        'grep -q "RESULT: READY" <<<"$out"'
+check "up ends READY"                                        'grep -q "RESULT: READY" <<<"$out" && ! grep -q "stopped at line" <<<"$out"'
 check "RHEL 10.3 pay-as-you-go AMI (no beta)"                'grep -q "RHEL AMI: ami-rhel103 " <<<"$out"'
 check "newest subscribed BIG-IP 17.5.1+ (skips Best Plus, Good, 17.1, BYOL)" 'grep -q "F5 BIG-IP AMI: ami-f5best2110 " <<<"$out" && [ "$(aws_state "s[\"stacks\"][\"aap-pqc-lab\"][\"params\"][\"BigIpAmiId\"]")" = ami-f5best2110 ] && [ "$(aws_state "s[\"stacks\"][\"aap-pqc-lab\"][\"params\"][\"BigIpInstanceType\"]")" = m5.xlarge ]'
 check "BIG-IP image search: pay-as-you-go names only"        'grep -q "Name=name,Values=F5 BIGIP-\*PAYG\*" "$SIM/aws.log"'
@@ -119,6 +134,13 @@ out="$(MYIP=198.18.0.5 lab up)"
 check "up adds the FIPS + PIV host and reports FIPS mode"    'grep -q "green FIPS + PIV AMI: ami-copy1" <<<"$out" && grep -q "FIPS + PIV host: FIPS mode is on" <<<"$out" && grep -q "RESULT: READY" <<<"$out"'
 check "inventory host fips-piv enabled in AAP"               'python3 -c "import json;assert json.load(open(\"$SIM/last-secrets.json\"))[\"pqc_green_deployed\"] is True"'
 check "check counts 6 instances"                             'MYIP=198.18.0.5 lab check | grep -q "Instances running .*6 of 6"'
+
+echo "[lab] without the BIG-IP, then adding it"
+world; init >/dev/null
+out="$(PQC_SKIP_BIGIP=1 lab up)"
+check "PQC_SKIP_BIGIP=1 up: READY with 4 machines, no BIG-IP" 'grep -q "RESULT: READY" <<<"$out" && grep -q "Instances running .*4 of 4" <<<"$out" && ! grep -q "BIG-IP GUI" <<<"$out" && python3 -c "import json;assert json.load(open(\"$SIM/last-secrets.json\"))[\"pqc_bigip_deployed\"] is False"'
+out="$(lab up)"
+check "up again without the flag adds the BIG-IP"            'grep -q "F5 BIG-IP AMI: ami-f5best2110" <<<"$out" && grep -q "BIG-IP admin password set" <<<"$out" && grep -q "Instances running .*5 of 5" <<<"$out" && grep -q "BIG-IP GUI        https://198.51.100.20:8443/" <<<"$out" && python3 -c "import json;assert json.load(open(\"$SIM/last-secrets.json\"))[\"pqc_bigip_deployed\"] is True"'
 
 echo "[lab] failures are explained"
 world; init >/dev/null

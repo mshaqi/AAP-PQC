@@ -62,11 +62,18 @@ for the green image.
 ## 4. Check, then build
 
 ```bash
-./aws/aap-pqc-lab.sh plan      # 1 minute, creates nothing: AWS access, GitHub repo, AMIs, F5 subscription, vCPU quota
+./aws/aap-pqc-lab.sh plan      # 1 minute, creates nothing: AWS access, GitHub repo, AMIs, instance types, F5 subscription, vCPU quota
 ./aws/aap-pqc-lab.sh up
 ```
 
 Run `plan` until it ends with `plan complete: nothing was created`; every stop it can hit tells you the fix.
+`plan` test-launches every lab machine type with `--dry-run` (nothing starts), so a sandbox account that
+blocks an instance type or has no default VPC is caught here, not halfway through the build.
+
+**The F5 license must be in the account CloudShell uses.** The first `OK AWS identity` line shows that
+account. A license shared from another account, or seen while signed in to another account, does not count.
+No F5 in this account? Build everything else now with `PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up`; once the
+account can launch F5, `./aws/aap-pqc-lab.sh up` (without the flag) adds the BIG-IP to the running lab.
 
 What happens, in order:
 
@@ -163,7 +170,9 @@ snapshot, local lab folder), asks you to type `clean`, deletes it, then re-queri
 | Symptom | Cause | Fix |
 |---|---|---|
 | `AAP cannot read https://github.com/...` | repository private or not pushed | step 1 |
-| `cannot launch any F5 BIG-IP pay-as-you-go image yet` | no active F5 PAYG subscription (or only BYOL) | step 0, wait until it shows an agreement in Manage subscriptions, `plan` again |
+| `cannot launch any F5 BIG-IP pay-as-you-go image yet` | no active F5 PAYG subscription in **this** account (or only BYOL) | step 0 in the account CloudShell uses, or `PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up` |
+| `this account cannot launch every lab machine` | an organization policy (SCP) blocks an instance type, or the type is not offered | pick another type: `PQC_AAP_TYPE`, `PQC_TOOLS_TYPE`, `PQC_TARGET_TYPE`, `PQC_WINDOWS_TYPE` (e.g. `PQC_AAP_TYPE=m6i.2xlarge`), `plan` again |
+| `ERROR: stopped at line N (...)` | an unexpected failure | paste that line; the script never stops silently |
 | `no RHEL 10.3 pay-as-you-go AMI` | region without it yet | other region, or `PQC_RHEL_AMI=ami-... ./aws/aap-pqc-lab.sh up` |
 | `EC2 quota ... is N vCPUs` | account vCPU quota below what the lab needs | Service Quotas > Amazon EC2 > Running On-Demand Standard instances > Request increase (32), `plan` again |
 | `could not dry-run the BIG-IP here` | your role cannot dry-run `ec2:RunInstances` | the first candidate image is used; if the stack fails on the BIG-IP, set `PQC_BIGIP_AMI` from your Marketplace subscription |

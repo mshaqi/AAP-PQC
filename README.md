@@ -43,7 +43,7 @@ flowchart LR
 ```bash
 git clone https://github.com/mshaqi/AAP-PQC.git && cd AAP-PQC
 ./aws/aap-pqc-lab.sh init      # registry service account, setup tarball, manifest, your laptop IP
-./aws/aap-pqc-lab.sh plan      # creates nothing: AWS access, repo, AMIs, F5 subscription, vCPU quota
+./aws/aap-pqc-lab.sh plan      # creates nothing: AWS access, repo, AMIs, instance types, F5 subscription, vCPU quota
 ./aws/aap-pqc-lab.sh up        # builds everything, installs AAP, configures it as code, runs the bootstrap
 ./aws/aap-pqc-lab.sh urls      # where to click
 ```
@@ -111,7 +111,7 @@ tools/gen_casc.py   generates the 28 job templates and 5 workflows
 `tests/run-all.sh` runs yamllint, ansible-lint (production profile), syntax checks, cfn-lint,
 shellcheck (scripts and the RHEL first-boot user-data), a check that every variable used is defined, the CaC reference and argument checks
 (against the controller modules' argument specs), the parser/expression tests with Ansible's own
-templating, the build script against a fake AWS account (59 checks), and an integration test that
+templating, the build script against a fake AWS account (69 checks), and an integration test that
 issues the lab certificates with the real task files and probes OpenSSL 3.5 servers for every
 platform, validates every CBOM against the CycloneDX 1.6 schema, and runs the report playbook for all
 four platforms including the ML-DSA-87 signature check.
