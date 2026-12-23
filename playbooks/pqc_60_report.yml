@@ -1,0 +1,163 @@
+---
+# PQC | 6 REPORT: before/after report with FIPS 140-3 panel, merged CBOMs (native + external scanners),
+# evidence pack signed with ML-DSA-87, optional upload to Red Hat Trusted Profile Analyzer.
+- name: "REPORT | collect evidence for {{ pqc_platform | default('rhel') }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  gather_facts: false
+  tasks:
+    - name: Load this host's evidence
+      ansible.builtin.include_tasks: tasks/common/load.yml
+      loop: [preflight, before.summary, before.cbom, scan.summary, scan.cbomkit.cbom, scan.sonar.cbom, remediate, after.summary, after.cbom, proofs]
+      loop_control:
+        loop_var: ev_name
+
+    - name: Merge the external scanners into the CBOM (after, else before)
+      ansible.builtin.set_fact:
+        pqc_merged_cbom: >-
+          {{ (pqc_ev['after.cbom'] or pqc_ev['before.cbom'] or {}) | pqc_merge_cbom(
+               ([{'source': 'cbomkit-theia', 'bom': pqc_ev['scan.cbomkit.cbom']}] if pqc_ev['scan.cbomkit.cbom'] else [])
+               + ([{'source': 'sonar-cryptography', 'bom': pqc_ev['scan.sonar.cbom']}] if pqc_ev['scan.sonar.cbom'] else [])) }}
+
+    - name: Save the merged CBOM
+      ansible.builtin.include_tasks: tasks/common/save.yml
+      vars:
+        ev_name: cbom.merged
+        ev_data: "{{ pqc_merged_cbom }}"
+
+    - name: This host's part of the report
+      ansible.builtin.set_fact:
+        pqc_report_host:
+          name: "{{ inventory_hostname }}"
+          before: "{{ pqc_ev['before.summary'] }}"
+          after: "{{ pqc_ev['after.summary'] }}"
+          current: "{{ pqc_ev['after.summary'] or pqc_ev['before.summary'] }}"
+          proofs: "{{ pqc_ev['proofs'] or [] }}"
+          preflight: "{{ pqc_ev['preflight'] or [] }}"
+          remediate: "{{ pqc_ev['remediate'] }}"
+          scan: "{{ pqc_ev['scan.summary'] }}"
+          cbom_stats: "{{ pqc_merged_cbom | pqc_cbom_stats }}"
+          fips: "{{ (pqc_ev['after.summary'] or pqc_ev['before.summary'] or {}).fips_panel | default(none) }}"
+          files: >-
+            {{ ['before.cbom', 'after.cbom', 'cbom.merged', 'scan.cbomkit.cbom', 'scan.sonar.cbom']
+               | select('pqc_ev_present', pqc_ev) | list }}
+
+- name: "REPORT | publish on the tools host"
+  hosts: tools
+  become: true
+  gather_facts: false
+  vars:
+    pqc_target_group: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform] }}"
+    pqc_out: "{{ pqc_www_dir }}/{{ pqc_run_key }}/{{ pqc_platform }}"
+    pack: "{{ pqc_out }}/evidence"
+    sign_key: "{{ pqc_pki_dir }}/evidence/signing.key"
+    sign_pub: "{{ pqc_pki_dir }}/evidence/signing.pub.pem"
+  tasks:
+    - name: Hosts in this report
+      ansible.builtin.set_fact:
+        pqc_hosts: >-
+          {{ groups[pqc_target_group] | default([]) | map('extract', hostvars) | selectattr('pqc_report_host', 'defined')
+             | map(attribute='pqc_report_host') | list }}
+
+    - name: Report folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: ["{{ pqc_out }}", "{{ pack }}", "{{ pqc_pki_dir }}/evidence"]
+
+    - name: Evidence pack (every JSON document of this run and platform)
+      ansible.builtin.shell: |
+        set -e
+        rm -rf "{{ pack }}"/*
+        cp -r "{{ pqc_run_dir }}"/. "{{ pack }}/"
+        for h in {{ pqc_hosts | map(attribute='name') | join(' ') }}; do
+          for f in before.cbom after.cbom cbom.merged scan.cbomkit.cbom scan.sonar.cbom; do
+            [ -s "{{ pqc_run_dir }}/$h/$f.json" ] && cp "{{ pqc_run_dir }}/$h/$f.json" "{{ pqc_out }}/$h.$f.cdx.json" || true
+          done
+        done
+        find "{{ pqc_out }}" -type f -exec chmod 0644 {} +
+        find "{{ pqc_out }}" -type d -exec chmod 0755 {} +
+        restorecon -R "{{ pqc_www_dir }}" 2>/dev/null || true
+      changed_when: true
+
+    - name: Evidence signing key (ML-DSA-87) on the tools host
+      ansible.builtin.shell: |
+        [ -s "{{ sign_key }}" ] || openssl genpkey -algorithm {{ pqc_evidence_algorithm }} -out "{{ sign_key }}"
+        chmod 600 "{{ sign_key }}"
+        [ -s "{{ sign_pub }}" ] || openssl pkey -in "{{ sign_key }}" -pubout -out "{{ sign_pub }}"
+        cp "{{ sign_pub }}" "{{ pack }}/signing.pub.pem"
+      changed_when: false
+
+    - name: SHA-256 manifest, ML-DSA-87 signature, and the auditor's check
+      ansible.builtin.shell: |
+        set -e
+        cd "{{ pack }}"
+        find . -type f ! -name 'MANIFEST.sha256*' | LC_ALL=C sort | xargs sha256sum > MANIFEST.sha256
+        openssl pkeyutl -sign -rawin -inkey "{{ sign_key }}" -in MANIFEST.sha256 -out MANIFEST.sha256.sig
+        openssl pkeyutl -verify -rawin -pubin -inkey signing.pub.pem -in MANIFEST.sha256 -sigfile MANIFEST.sha256.sig
+        echo "files=$(wc -l < MANIFEST.sha256)"
+        chmod 0644 MANIFEST.sha256 MANIFEST.sha256.sig
+      register: pqc_sig
+      changed_when: true
+      failed_when: false
+
+    - name: Report model
+      ansible.builtin.set_fact:
+        pqc_model: >-
+          {{ pqc_hosts | pqc_platform_model({
+               'title': 'Post-Quantum Readiness | ' ~ pqc_platform_labels[pqc_platform],
+               'org': pqc_org_name, 'platform': pqc_platform, 'platform_label': pqc_platform_labels[pqc_platform],
+               'run': pqc_run_key, 'profile': pqc_profile, 'scanner': pqc_scanner,
+               'generated_at': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'),
+               'evidence': {'signature': (pqc_sig.stdout_lines | select('search', 'Verif') | first | default('verification failed')),
+                            'files': (pqc_sig.stdout | regex_search('files=(\d+)', '\1') | default(['?'], true) | first),
+                            'algorithm': 'ML-DSA-87'}}) }}
+
+    - name: Write the report
+      ansible.builtin.template:
+        src: report.html.j2
+        dest: "{{ pqc_out }}/index.html"
+        mode: "0644"
+      vars:
+        model: "{{ pqc_model }}"
+
+    - name: Report metadata for the index
+      ansible.builtin.copy:
+        dest: "{{ pqc_out }}/meta.json"
+        content: >-
+          {{ {'run': pqc_run_key, 'platform': pqc_platform, 'label': pqc_platform_labels[pqc_platform],
+              'generated_at': pqc_model.generated_at, 'hosts': pqc_hosts | map(attribute='name') | list,
+              'before': (pqc_model.fleet_before or {}).score | default(none), 'after': (pqc_model.fleet_after or {}).score | default(none),
+              'proofs': pqc_model.proof_counts, 'scanner': pqc_scanner} | to_nice_json }}
+        mode: "0644"
+
+    - name: Rebuild the report index
+      ansible.builtin.shell: |
+        cd "{{ pqc_www_dir }}" && find . -mindepth 3 -maxdepth 3 -name meta.json -exec cat {} + | jq -s 'sort_by(.generated_at) | reverse'
+      register: pqc_index
+      changed_when: false
+
+    - name: Write the index
+      ansible.builtin.template:
+        src: reports-index.html.j2
+        dest: "{{ pqc_www_dir }}/index.html"
+        mode: "0644"
+      vars:
+        pqc_index_runs: "{{ pqc_index.stdout | from_json }}"
+
+    - name: Upload to Red Hat Trusted Profile Analyzer
+      ansible.builtin.include_tasks: tasks/scanners/tpa_upload.yml
+      vars:
+        pqc_tpa_files: >-
+          {{ pqc_hosts | map(attribute='name') | map('regex_replace', '^(.*)$', '\1.cbom.merged.cdx.json')
+             | map('pqc_tpa_file', pqc_out) | list }}
+      when: pqc_tpa_upload | bool
+
+    - name: Where to read it
+      ansible.builtin.debug:
+        msg:
+          - "REPORT:  {{ pqc_reports_url }}/{{ pqc_run_key }}/{{ pqc_platform }}/"
+          - "INDEX:   {{ pqc_reports_url }}/"
+          - "CBOMs:   {{ pqc_hosts | map(attribute='name') | map('regex_replace', '$', '.cbom.merged.cdx.json') | list }}"
+          - "Evidence signature: {{ pqc_model.evidence.signature }} ({{ pqc_model.evidence.files }} files, ML-DSA-87)"
+          - "Proofs: {{ pqc_model.proof_counts }}"

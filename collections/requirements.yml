@@ -1,0 +1,8 @@
+---
+# Installed by AAP when it syncs the project (from Ansible Galaxy; the lab's config-as-code
+# gives the organization a Galaxy credential). Everything else comes from ee-supported.
+collections:
+  - name: ansible.windows
+    version: ">=2.5.0"
+  - name: ansible.posix
+    version: ">=1.5.0"

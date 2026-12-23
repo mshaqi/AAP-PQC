@@ -1,0 +1,22 @@
+---
+# Apply a system-wide crypto policy with RHEL System Roles (certified collection if the
+# execution environment has it, else the upstream linux-system-roles role, else the command).
+#   vars: pqc_policy_target
+- name: Policy | find the RHEL System Roles crypto_policies role
+  ansible.builtin.set_fact:
+    pqc_cp_role: >-
+      {{ pqc_crypto_policies_roles | select('pqc_role_available') | first | default('') }}
+
+- name: Policy | apply {{ pqc_policy_target }} with {{ pqc_cp_role }}
+  ansible.builtin.include_role:
+    name: "{{ pqc_cp_role }}"
+  vars:
+    crypto_policies_policy: "{{ pqc_policy_target }}"
+    crypto_policies_reload: true
+    crypto_policies_reboot_ok: false
+  when: pqc_cp_role | length > 0
+
+- name: Policy | apply {{ pqc_policy_target }} with update-crypto-policies (no system role in this EE)
+  ansible.builtin.command: update-crypto-policies --set {{ pqc_policy_target }}
+  changed_when: true
+  when: pqc_cp_role | length == 0

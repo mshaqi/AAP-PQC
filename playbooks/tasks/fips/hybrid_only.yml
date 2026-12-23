@@ -1,0 +1,46 @@
+---
+# Optional: accept ONLY hybrid post-quantum key exchange on the FIPS host (custom subpolicy).
+# Red Hat ships no predefined FIPS "PQC-only" subpolicy yet (an RFE is open), so the lab writes
+# one. It is refused when the AAP execution environment cannot negotiate a FIPS hybrid, because
+# AAP would lose access to the host.
+- name: Hybrid-only | can the AAP execution environment negotiate mlkem768nistp256-sha256?
+  ansible.builtin.command: ssh -Q kex
+  register: pqc_ee_kex2
+  changed_when: false
+  delegate_to: localhost
+  become: false
+
+- name: Hybrid-only | refuse when AAP itself would be locked out
+  ansible.builtin.fail:
+    msg: >-
+      Not enforcing hybrid-only key exchange on {{ inventory_hostname }}: this AAP execution environment's SSH
+      client offers {{ pqc_ee_kex2.stdout_lines | select('search', 'mlkem') | list | join(', ') or 'no ML-KEM method' }},
+      and a FIPS host only accepts mlkem768nistp256-sha256 / mlkem1024nistp384-sha384. Every client of a
+      hybrid-only host must support those first.
+  when: "'mlkem768nistp256-sha256' not in pqc_ee_kex2.stdout_lines"
+
+- name: Hybrid-only | custom subpolicy module (key exchange = KEM-ECDH only, NIST-curve hybrid groups)
+  ansible.builtin.copy:
+    dest: "/etc/crypto-policies/policies/modules/{{ pqc_fips_hybrid_only_module }}.pmod"
+    content: |
+      # Managed by AAP-PQC: only hybrid ML-KEM key exchange (TLS and SSH).
+      key_exchange = KEM-ECDH
+      group = P256-MLKEM768 P384-MLKEM1024
+    mode: "0644"
+  become: true
+
+- name: Hybrid-only | apply FIPS:{{ pqc_fips_hybrid_only_module }} with RHEL System Roles
+  ansible.builtin.include_tasks: ../common/crypto_policy.yml
+  vars:
+    pqc_policy_target: "FIPS:{{ pqc_fips_hybrid_only_module }}"
+  args:
+    apply:
+      become: true
+
+- name: Hybrid-only | restart the services that read the policy
+  ansible.builtin.shell: systemctl restart sshd && (systemctl is-active nginx >/dev/null && systemctl restart nginx || true)
+  changed_when: true
+  become: true
+
+- name: Hybrid-only | reconnect with the new policy
+  ansible.builtin.meta: reset_connection

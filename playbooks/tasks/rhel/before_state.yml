@@ -1,0 +1,116 @@
+---
+# Prepare a RHEL target in the demo's "before" state (used by 'Lab | Prepare targets' and 'Reset'):
+#   * nginx serves the agency app with a classical RSA-2048 certificate only
+#   * the system-wide crypto policy has PQC switched off:
+#       RHEL 10.1+ -> DEFAULT:NO-PQ, FIPS hosts -> FIPS:NO-PQ, RHEL 9 -> DEFAULT
+- name: Before | facts
+  ansible.builtin.setup:
+    gather_subset: [min, network]
+
+- name: Before | pick the classical policy for this host
+  ansible.builtin.set_fact:
+    pqc_before_policy: >-
+      {{ ('FIPS' if (ansible_facts['fips'] | default(false) | bool) else 'DEFAULT')
+         ~ (':NO-PQ' if ansible_facts['distribution_version'] is version('10.1', '>=') else '') }}
+
+- name: Before | packages for the demo service
+  ansible.builtin.dnf:
+    name: [nginx, openssl, policycoreutils-python-utils]
+    state: present
+  become: true
+
+- name: Before | open HTTPS when firewalld runs
+  ansible.posix.firewalld:
+    service: https
+    permanent: true
+    immediate: true
+    state: enabled
+  become: true
+  failed_when: false
+
+- name: Before | remember the original policy once
+  ansible.builtin.shell: |
+    mkdir -p /etc/pqc-demo
+    update-crypto-policies --show > /etc/pqc-demo/original-policy
+  args:
+    creates: /etc/pqc-demo/original-policy
+  become: true
+
+- name: Before | apply the classical crypto policy with RHEL System Roles
+  ansible.builtin.include_tasks: ../common/crypto_policy.yml
+  vars:
+    pqc_policy_target: "{{ pqc_before_policy }}"
+  args:
+    apply:
+      become: true
+
+- name: Before | certificate and web folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ pqc_cert_dir }}", mode: "0755"}
+    - {path: "{{ pqc_key_dir }}", mode: "0700"}
+    - {path: "{{ pqc_web_root }}", mode: "0755"}
+  become: true
+
+- name: Before | remove post-quantum identities from earlier runs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ pqc_key_dir }}/{{ inventory_hostname }}-mldsa.key"
+    - "{{ pqc_cert_dir }}/{{ inventory_hostname }}-mldsa.csr"
+    - "{{ pqc_cert_dir }}/{{ inventory_hostname }}-mldsa.crt"
+    - "{{ pqc_key_dir }}/{{ inventory_hostname }}-ecdsa.key"
+    - "{{ pqc_cert_dir }}/{{ inventory_hostname }}-ecdsa.csr"
+    - "{{ pqc_cert_dir }}/{{ inventory_hostname }}-ecdsa.crt"
+  become: true
+
+- name: Before | classical RSA-2048 identity from the legacy CA
+  ansible.builtin.include_tasks: ../common/issue_cert.yml
+  vars:
+    cert_name: rsa
+    cert_ca: legacy-ca
+    cert_keygen: "-algorithm RSA -pkeyopt rsa_keygen_bits:2048"
+    cert_ext: v3_server_rsa
+
+- name: Before | demo web page
+  ansible.builtin.template:
+    src: index.html.j2
+    dest: "{{ pqc_web_root }}/index.html"
+    mode: "0644"
+  become: true
+
+- name: Before | nginx serves the classical identity only
+  ansible.builtin.template:
+    src: nginx-pqc-demo.conf.j2
+    dest: /etc/nginx/conf.d/pqc-demo.conf
+    mode: "0644"
+  vars:
+    pqc_identities: [rsa]
+  become: true
+
+- name: Before | demo application source (scanned by Sonar cryptography)
+  ansible.builtin.copy:
+    src: demo-app/
+    dest: "{{ pqc_demo_app_dir }}/"
+    mode: "0644"
+    directory_mode: "0755"
+  become: true
+
+- name: Before | check nginx, restart nginx and sshd
+  ansible.builtin.shell: nginx -t && systemctl enable --now nginx && systemctl restart nginx && systemctl restart sshd
+  changed_when: true
+  become: true
+
+- name: Before | fresh SSH connections
+  ansible.builtin.meta: reset_connection
+
+- name: Before | wait for HTTPS
+  ansible.builtin.wait_for:
+    port: "{{ pqc_tls_port }}"
+    timeout: 60

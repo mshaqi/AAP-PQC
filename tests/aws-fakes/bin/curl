@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Fake curl on the machine running aap-pqc-lab.sh (CloudShell)."""
+import json, os, sys
+SIM = os.environ["SIM"]
+args = sys.argv[1:]
+url = next((a for a in args if a.startswith("http")), "")
+open(os.path.join(SIM, "curl.log"), "a").write("curl " + " ".join(args) + "\n")
+remote = json.load(open(os.path.join(SIM, "remote.json"))) if os.path.exists(os.path.join(SIM, "remote.json")) else {}
+code = "200"
+if "checkip.amazonaws.com" in url:
+    print(os.environ.get("MYIP", "203.0.113.9")); sys.exit(0)
+if url.startswith("https://sso.redhat.com/auth/realms/rhcc/protocol/redhat-docker-v2/auth?"):
+    code = "401" if os.environ.get("BAD_REGISTRY") or "-u" not in args else "200"
+elif "registry.redhat.io" in url:
+    code = "401"   # basic auth on registry.redhat.io/v2/ is not a valid credential test
+elif "github.com" in url:
+    code = "401" if os.environ.get("PRIVATE_REPO") else "200"
+elif url.endswith("/api/gateway/v1/ping/"):
+    code = "200" if remote.get("installed") else "000"
+elif url.endswith("/reports/"):
+    code = "200" if remote.get("bootstrap") == "successful" else "404"
+if "-w" in args:
+    print(code, end="")
+sys.exit(0 if code.startswith("2") or "-f" not in "".join(a for a in args if a.startswith("-") and not a.startswith("--")) else 22)

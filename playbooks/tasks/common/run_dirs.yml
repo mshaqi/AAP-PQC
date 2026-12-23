@@ -1,0 +1,13 @@
+---
+# Make sure this run's evidence folders exist on the tools host (once per play).
+- name: Evidence | folders on the tools host
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ pqc_run_dir }}"
+    - "{{ pqc_latest_dir }}/{{ pqc_platform }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true

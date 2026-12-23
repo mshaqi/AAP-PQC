@@ -1,0 +1,27 @@
+# Managed by AAP-PQC. Identities: {{ pqc_identities | join(' + ') }}
+# Key-exchange groups and signature algorithms come from the system-wide crypto policy
+# (update-crypto-policies), so this file never lists algorithms.
+# pqc-tls.log records the key exchange group of every request ($ssl_curve; hybrids may show as hex
+# code points such as 0x11ec = X25519MLKEM768). The F5 BIG-IP demo reads it to prove its server side.
+log_format pqc_tls '$time_iso8601 $remote_addr $ssl_protocol $ssl_cipher curve=$ssl_curve "$request" $status';
+
+server {
+    listen       {{ pqc_tls_port }} ssl;
+    server_name  {{ inventory_hostname }} _;
+    root         {{ pqc_web_root }};
+{% for id in pqc_identities %}
+    # {{ {'rsa': 'Classical identity (RSA-2048): browsers and legacy clients',
+           'mldsa': 'Post-quantum identity (ML-DSA): OpenSSL picks it for clients that offer ML-DSA',
+           'ecdsa': 'FIPS-approved identity (ECDSA P-384)'}[id] }}
+    ssl_certificate     {{ pqc_cert_dir }}/{{ inventory_hostname }}-{{ id }}.crt;
+    ssl_certificate_key {{ pqc_key_dir }}/{{ inventory_hostname }}-{{ id }}.key;
+{% endfor %}
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         PROFILE=SYSTEM;
+    access_log          /var/log/nginx/access.log;
+    access_log          /var/log/nginx/pqc-tls.log pqc_tls;
+
+    location / {
+        index index.html;
+    }
+}

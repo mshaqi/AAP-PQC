@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Stateful fake AWS CLI for tests/test_aws_lab.sh. State: $SIM/aws.json, log: $SIM/aws.log.
+Knobs (env): NOT_SUBSCRIBED=1 (F5 Marketplace), DRYRUN_DENIED=1, LOW_QUOTA=1, FAIL_CREDS=1, COPY_FAIL=1 (copy-image refused)."""
+import fnmatch, json, os, re, sys
+
+SIM = os.environ["SIM"]
+SF = os.path.join(SIM, "aws.json")
+args = sys.argv[1:]
+line = " ".join(args)
+open(os.path.join(SIM, "aws.log"), "a").write("aws " + line + "\n")
+PROJECT = "aap-pqc-lab"
+
+
+def load():
+    if os.path.exists(SF):
+        return json.load(open(SF))
+    return {"stacks": {}, "keys": {}, "instances": {}, "amis": {}, "snaps": {}, "n": 0}
+
+
+st = load()
+def save(): json.dump(st, open(SF, "w"), indent=1)
+def opt(name, default=None): return args[args.index(name) + 1] if name in args else default
+def out(*vals): print("\t".join(str(v) for v in vals))
+def err(msg, code=254): sys.stderr.write(msg + "\n"); sys.exit(code)
+
+
+if args and args[0] == "--version": out("aws-cli/2.22.0 Python/3.12"); sys.exit(0)
+if args[:3] == ["configure", "get", "region"]: out("us-east-1"); sys.exit(0)
+if "--region" in args:
+    i = args.index("--region"); del args[i:i + 2]
+svc, op = args[0], args[1]
+q = opt("--query", "")
+
+ROLES = ["aap", "tools", "rhel", "win", "bigip"]
+IMAGES_F5 = [
+    ("2025-06-01T00:00:00.000Z", "ami-f5best1751", "F5 BIGIP-17.5.1-0.0.6 PAYG-Best 25Mbps-250601101500"),
+    ("2025-09-16T00:00:00.000Z", "ami-f5best1752", "F5 BIGIP-17.5.1.2-0.0.5 PAYG-Best 25Mbps-250916015527"),
+    ("2026-06-01T00:00:00.000Z", "ami-f5best2110", "F5 BIGIP-21.1.0-0.0.12 PAYG-Best 25Mbps-260601101500"),
+    ("2026-06-02T00:00:00.000Z", "ami-f5plus2110", "F5 BIGIP-21.1.0-0.0.12 PAYG-Best Plus 25Mbps-260602101500"),
+    ("2026-06-01T00:00:00.000Z", "ami-f5good2110", "F5 BIGIP-21.1.0-0.0.12 PAYG-Good 25Mbps-260601101500"),
+    ("2026-06-03T00:00:00.000Z", "ami-f5best1713", "F5 BIGIP-17.1.3-0.0.6 PAYG-Best 25Mbps-260603101500"),
+    ("2026-06-01T00:00:00.000Z", "ami-f5byol2110", "F5 BIGIP-21.1.0-0.0.12 BYOL-All Modules 1Boot Loc-260601101500"),
+    ("2026-06-01T00:00:00.000Z", "ami-f5byolbest", "F5 BIGIP-21.1.0-0.0.12 BYOL-Best 25Mbps-260601101500"),
+]
+SUBSCRIBED = {"ami-f5best1751", "ami-f5best1752", "ami-f5best2110", "ami-rhel103", "ami-win2025"}
+OUTKEYS = {"AapInstanceId": "aap", "ToolsInstanceId": "tools", "RhelInstanceId": "rhel", "GreenInstanceId": "green",
+           "WindowsInstanceId": "win", "BigIpInstanceId": "bigip"}
+REQUIRED = ["KeyName", "AdminCidr", "RhelAmiId", "WindowsAmiId", "BigIpAmiId", "BigIpInstanceType", "WindowsPassword"]
+
+if (svc, op) == ("sts", "get-caller-identity"):
+    if os.environ.get("FAIL_CREDS"): err("Unable to locate credentials", 255)
+    out("111122223333" if "Account" in q else "arn:aws:iam::111122223333:user/hatem")
+elif (svc, op) == ("ssm", "get-parameter"):
+    out("ami-win2025")
+elif (svc, op) == ("ec2", "describe-images"):
+    if "--image-ids" in args:
+        ids = args[args.index("--image-ids") + 1:]
+        ids = [i for i in ids if not i.startswith("--")][:5]
+        known = {"ami-rhel103": "RHEL-10.3", "ami-win2025": "Win", "ami-f5best2110": "F5 BIGIP-21.1.0-0.0.12 PAYG-Best 25Mbps-260601101500", "ami-green-shared": "composer-api-fips-piv"}
+        known.update({k: v["name"] for k, v in st["amis"].items()})
+        i = ids[0]
+        if i not in known: err("InvalidAMIID.NotFound", 254)
+        if "RootDeviceName" in q: out("/dev/sda1")
+        elif "Images[0].Name" in q: out(known[i])
+        elif "State" in q: out("available")
+        elif "SnapshotId" in q: out(*[st["amis"].get(x, {}).get("snap", "") for x in ids if x in st["amis"]])
+        else: out(i)
+    elif "--owners self" in line:
+        if "tag:SourceAmi" in line:
+            src = re.search(r"tag:SourceAmi,Values=(\S+)", line).group(1)
+            m = [k for k, v in st["amis"].items() if v["source"] == src]
+            out(m[0] if m else "None")
+        else:
+            ids = list(st["amis"]); out(*ids) if ids else None
+    elif "309956199498" in line:
+        for r in [("2026-06-01T00:00:00.000Z", "ami-rhel102", "RHEL-10.2.0_HVM-20260601-x86_64-0-Hourly2-GP3"),
+                  ("2026-11-20T00:00:00.000Z", "ami-rhel103", "RHEL-10.3.0_HVM-20261120-x86_64-0-Hourly2-GP3"),
+                  ("2026-12-01T00:00:00.000Z", "ami-rhel103b", "RHEL-10.3.0_HVM_BETA-20261201-x86_64-0-Hourly2-GP3")]:
+            if "RHEL-10.3" in line and "10.3" not in r[2]: continue
+            out(*r)
+    elif "aws-marketplace" in line:
+        # F5 BIG-IP VE: one Marketplace product per bundle and throughput, images named
+        # "F5 BIGIP-<version>-<build> PAYG-<Bundle> <throughput>-<stamp>". This account is subscribed to
+        # "BEST (PAYG, 25Mbps)" only (SUBSCRIBED below); Best Plus and Good are other products.
+        pat = next(a.split("Values=", 1)[1] for a in args if a.startswith("Name=name,Values="))
+        for r in IMAGES_F5:
+            if fnmatch.fnmatchcase(r[2], pat):
+                out(*r)
+elif (svc, op) == ("ec2", "run-instances"):
+    if os.environ.get("DRYRUN_DENIED"):
+        err("An error occurred (UnauthorizedOperation) when calling the RunInstances operation: You are not authorized to perform this operation.")
+    if os.environ.get("NOT_SUBSCRIBED") or opt("--image-id") not in SUBSCRIBED:
+        err("An error occurred (OptInRequired) when calling the RunInstances operation: In order to use this AWS Marketplace product you need to accept terms")
+    err("An error occurred (DryRunOperation) when calling the RunInstances operation: Request would have succeeded, but DryRun flag is set.")
+elif (svc, op) == ("service-quotas", "get-service-quota"):
+    if opt("--quota-code") != "L-1216C47A": err("NoSuchResourceException")
+    out("8.0" if os.environ.get("LOW_QUOTA") else "32.0")
+elif (svc, op) == ("ec2", "describe-key-pairs"):
+    if "--key-names" in args:
+        k = opt("--key-names")
+        if k not in st["keys"]: err("InvalidKeyPair.NotFound")
+        out(k)
+    else:
+        names = [k for k, tags in st["keys"].items() if k.startswith("aap-pqc-lab") or tags.get("Project") == PROJECT]
+        if names: out(*names)
+elif (svc, op) == ("ec2", "import-key-pair"):
+    k = opt("--key-name"); mat = opt("--public-key-material")
+    pub = open(mat.replace("fileb://", "")).read()
+    if not pub.startswith("ssh-rsa "): err("InvalidKey.Format: only RSA expected in this lab")
+    st["keys"][k] = {"Project": PROJECT if "Key=Project" in line else None, "pub": pub.strip()}; save()
+    out("key-0123")
+elif (svc, op) == ("ec2", "delete-key-pair"):
+    st["keys"].pop(opt("--key-name"), None); save()
+elif (svc, op) == ("cloudformation", "deploy"):
+    name = opt("--stack-name")
+    tpl = opt("--template-file")
+    if not tpl or not os.path.exists(tpl): err("template not found")
+    params = {}
+    if "--parameter-overrides" in args:
+        for a in args[args.index("--parameter-overrides") + 1:]:
+            if a.startswith("--"): break
+            k, v = a.split("=", 1); params[k] = v
+    s = st["stacks"].get(name)
+    if s is None:
+        missing = [k for k in REQUIRED if not params.get(k)]
+        if missing: err("Parameters: %s must have values" % missing, 255)
+        st["n"] += 1; n = st["n"]
+        s = {"status": "CREATE_COMPLETE", "params": {}, "inst": {}, "n": n, "tags": "Project=%s" % PROJECT in line}
+        st["stacks"][name] = s
+    else:
+        s["status"] = "UPDATE_COMPLETE"
+    changed = {k: v for k, v in params.items() if s["params"].get(k) != v}
+    s["params"].update(params)
+    s.setdefault("updates", []).append(sorted(changed))
+    for role in ROLES + (["green"] if s["params"].get("GreenAmiId") else []):
+        if role not in s["inst"]:
+            iid = "i-%s%d" % (role, s["n"]); s["inst"][role] = iid
+            st["instances"][iid] = {"state": "running", "stack": name, "role": role}
+    if not s["params"].get("GreenAmiId") and "green" in s["inst"]:
+        st["instances"][s["inst"].pop("green")]["state"] = "terminated"
+    save(); out("Successfully created/updated stack - " + name)
+elif (svc, op) == ("cloudformation", "describe-stacks"):
+    name = opt("--stack-name")
+    if name is None:
+        names = list(st["stacks"]); out(*names) if names else None; sys.exit(0)
+    s = st["stacks"].get(name)
+    if not s: err("Stack with id %s does not exist" % name, 254)
+    m = re.search(r"OutputKey=='(\w+)'", q); p = re.search(r"ParameterKey=='(\w+)'", q)
+    if "StackStatus" in q: out(s["status"])
+    elif m:
+        k = m.group(1)
+        if k in OUTKEYS:
+            out(s["inst"].get(OUTKEYS[k], ""))
+        else:
+            out({"AapPublicIp": "198.51.100.10", "ToolsPublicIp": "198.51.100.11", "BigIpPublicIp": "198.51.100.20",
+                 "WindowsPublicIp": "198.51.100.14", "AdminSecurityGroupId": "sg-admin"}.get(k, ""))
+    elif p: out(s["params"].get(p.group(1), ""))
+    else: out("{}")
+elif (svc, op) == ("cloudformation", "describe-stack-events"):
+    out("AapInstance", "simulated failure")
+elif (svc, op) == ("cloudformation", "delete-stack"):
+    name = opt("--stack-name"); s = st["stacks"].pop(name, None)
+    if s:
+        for iid in s["inst"].values(): st["instances"][iid]["state"] = "terminated"
+    save()
+elif (svc, op) == ("cloudformation", "wait"):
+    pass
+elif (svc, op) == ("ec2", "describe-instances"):
+    if "--filters" in args:
+        ids = [i for i, v in st["instances"].items() if v["state"] != "terminated"]
+        if ids: out(*ids)
+    elif "State.Name" in q:
+        ids = args[args.index("--instance-ids") + 1:args.index("--query")]
+        out(*[st["instances"].get(i, {"state": "unknown"})["state"] for i in ids])
+    else: out("| table |")
+elif (svc, op) in (("ec2", "stop-instances"), ("ec2", "start-instances"), ("ec2", "terminate-instances")):
+    ids = [a for a in args[args.index("--instance-ids") + 1:] if not a.startswith("--")]
+    for i in ids:
+        if i in st["instances"]:
+            st["instances"][i]["state"] = {"stop-instances": "stopped", "start-instances": "running", "terminate-instances": "terminated"}[op]
+    save(); out("{}")
+elif (svc, op) == ("ec2", "wait"):
+    pass
+elif (svc, op) == ("ec2", "copy-image"):
+    if os.environ.get("COPY_FAIL"): err("An error occurred (InvalidRequest): You do not have permission to access the storage of this ami")
+    src = opt("--source-image-id"); new = "ami-copy%d" % (len(st["amis"]) + 1)
+    st["amis"][new] = {"source": src, "name": opt("--name"), "snap": "snap-%s" % new[4:]}
+    st["snaps"]["snap-%s" % new[4:]] = new; save(); out(new)
+elif (svc, op) == ("ec2", "deregister-image"):
+    st["amis"].pop(opt("--image-id"), None); save()
+elif (svc, op) == ("ec2", "describe-snapshots"):
+    live = [s for s, a in st["snaps"].items()]; out(*live) if live else None
+elif (svc, op) == ("ec2", "delete-snapshot"):
+    st["snaps"].pop(opt("--snapshot-id"), None); save()
+elif (svc, op) in (("ec2", "describe-volumes"), ("ec2", "describe-vpcs"), ("ec2", "describe-addresses")):
+    if any(v["state"] != "terminated" for v in st["instances"].values()):
+        out({"describe-volumes": "vol-1", "describe-vpcs": "vpc-1", "describe-addresses": "198.51.100.10"}[op])
+else:
+    err("UNHANDLED aws " + line, 99)

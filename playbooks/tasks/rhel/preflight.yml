@@ -1,0 +1,53 @@
+---
+# PREFLIGHT for RHEL targets (also the base for the FIPS + PIV host).
+- name: Preflight | connection and facts
+  ansible.builtin.setup:
+    gather_subset: [min]
+
+- name: Preflight | PQC capability of this host
+  ansible.builtin.shell: |
+    echo "openssl=$(openssl version 2>/dev/null | awk '{print $2}')"
+    echo "mlkem=$(openssl list -kem-algorithms 2>/dev/null | grep -ci mlkem)"
+    echo "mldsa=$(openssl list -signature-algorithms 2>/dev/null | grep -ci mldsa)"
+    echo "sshkex=$(ssh -Q kex 2>/dev/null | grep -c mlkem)"
+    echo "policy=$(update-crypto-policies --show 2>/dev/null)"
+    echo "fips=$(cat /proc/sys/crypto/fips_enabled 2>/dev/null || echo 0)"
+    echo "nginx=$(rpm -q nginx >/dev/null 2>&1 && echo yes || echo no)"
+    echo "libreswan=$(rpm -q --qf '%{VERSION}' libreswan 2>/dev/null | grep -E '^[0-9]' || echo none)"
+  register: pqc_pf
+  changed_when: false
+  become: true
+
+- name: Preflight | parse
+  ansible.builtin.set_fact:
+    pqc_pf_kv: "{{ dict(pqc_pf.stdout_lines | select('search', '=') | map('split', '=', 1) | list) }}"
+    pqc_pf_ver: "{{ ansible_facts['distribution_version'] | default('0') }}"
+
+- name: Preflight | results for this host
+  ansible.builtin.set_fact:
+    pqc_preflight:
+      - host: "{{ inventory_hostname }}"
+        check: "RHEL release supports PQC by default (10.1+)"
+        status: "{{ 'PASS' if pqc_pf_ver is version('10.1', '>=') else ('WARN' if pqc_pf_ver is version('9.7', '>=') else 'FAIL') }}"
+        detail: "{{ ansible_facts['distribution'] | default('?') }} {{ pqc_pf_ver }}"
+        fix: "Use the RHEL 10.3 AMI (RHEL 9.7+ needs the PQ subpolicy; 9.8 adds ML-KEM SSH)."
+      - host: "{{ inventory_hostname }}"
+        check: "OpenSSL has ML-KEM (hybrid TLS key exchange)"
+        status: "{{ 'PASS' if (pqc_pf_kv.mlkem | default('0') | int) > 0 else 'FAIL' }}"
+        detail: "OpenSSL {{ pqc_pf_kv.openssl | default('?') }}, {{ pqc_pf_kv.mlkem | default('0') }} ML-KEM entries"
+        fix: "Update openssl to 3.5 (RHEL 10.1+ / 9.7+)."
+      - host: "{{ inventory_hostname }}"
+        check: "OpenSSL has ML-DSA (post-quantum certificates)"
+        status: "{{ 'PASS' if (pqc_pf_kv.mldsa | default('0') | int) > 0 else ('INFO' if pqc_pf_kv.fips | default('0') == '1' else 'FAIL') }}"
+        detail: "{{ pqc_pf_kv.mldsa | default('0') }} ML-DSA entries{{ ' (FIPS mode: ML-DSA is not in the FIPS provider)' if pqc_pf_kv.fips | default('0') == '1' else '' }}"
+        fix: "Update openssl to 3.5."
+      - host: "{{ inventory_hostname }}"
+        check: "OpenSSH has hybrid ML-KEM key exchange"
+        status: "{{ 'PASS' if (pqc_pf_kv.sshkex | default('0') | int) > 0 else 'FAIL' }}"
+        detail: "{{ pqc_pf_kv.sshkex | default('0') }} mlkem method(s) in 'ssh -Q kex'"
+        fix: "RHEL 10.x or 9.8+ (OpenSSH 9.9)."
+      - host: "{{ inventory_hostname }}"
+        check: "Demo web service (nginx) is installed"
+        status: "{{ 'PASS' if pqc_pf_kv.nginx | default('no') == 'yes' else 'WARN' }}"
+        detail: "nginx={{ pqc_pf_kv.nginx | default('no') }}, crypto policy {{ pqc_pf_kv.policy | default('?') }}"
+        fix: "Run the job template 'PQC | Lab | 2 Prepare targets'."

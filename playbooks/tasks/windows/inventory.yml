@@ -1,0 +1,48 @@
+---
+# Inventory Windows Server 2025 cryptography (phase before|after).
+- name: Inventory | Schannel groups, cipher suites, CNG PQC, certificates, IIS, FIPS policy
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', 'windows/pqc_win_discover.ps1') }}"
+  register: pqc_win
+
+- name: Inventory | probe IIS from the tools host (OpenSSL 3.5 clients)
+  pqc_tls_probe:
+    host: "{{ pqc_address }}"
+    ports: ["{{ pqc_windows_tls_port }}"]
+    probes: "{{ pqc_verify_probes_windows }}"
+    timeout: "{{ pqc_probe_timeout }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  register: tls
+
+- name: Inventory | assessment, FIPS panel and CBOM
+  ansible.builtin.set_fact:
+    pqc_meta:
+      host: "{{ inventory_hostname }}"
+      address: "{{ pqc_address }}"
+      phase: "{{ pqc_phase }}"
+      run_id: "{{ pqc_run_key }}"
+      platform: windows
+      generated_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+      min_ubr: "{{ pqc_windows_min_ubr }}"
+    pqc_fips: >-
+      {{ {'fips_enabled': '1' if pqc_win.result.fips_policy | bool else '0', 'policy': 'FipsAlgorithmPolicy=' ~ (pqc_win.result.fips_policy | bool)}
+         | pqc_fips_panel(pqc_fips_cmvp, 'windows-2025') }}
+
+- name: Inventory | summary and CBOM
+  ansible.builtin.set_fact:
+    pqc_summary: "{{ pqc_win.result | pqc_win_assess(tls, pqc_meta) | combine({'fips_panel': pqc_fips}) }}"
+    pqc_cbom_doc: "{{ pqc_win.result | pqc_win_cbom(tls, pqc_meta) | pqc_cbom_fips(pqc_fips) }}"
+
+- name: Inventory | save summary, CBOM and raw observations
+  ansible.builtin.include_tasks: ../common/save.yml
+  loop:
+    - {name: "{{ pqc_phase }}.summary", data: "{{ pqc_summary }}"}
+    - {name: "{{ pqc_phase }}.cbom", data: "{{ pqc_cbom_doc }}"}
+    - {name: "{{ pqc_phase }}.raw", data: "{{ {'windows': pqc_win.result, 'tls': tls} }}"}
+  loop_control:
+    loop_var: ev
+    label: "{{ ev.name }}"
+  vars:
+    ev_name: "{{ ev.name }}"
+    ev_data: "{{ ev.data }}"

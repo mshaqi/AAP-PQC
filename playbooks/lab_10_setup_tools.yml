@@ -1,0 +1,283 @@
+---
+# LAB | Setup tools server: report web site (hybrid PQ TLS), lab CAs, CBOMkit-theia,
+# SonarQube + Sonar cryptography plugin, virtual PIV card.
+- name: "TOOLS | Packages, report site, CAs"
+  hosts: tools
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Packages
+      ansible.builtin.dnf:
+        name: [nginx, podman, openssl, jq, tar, gzip, unzip, softhsm, opensc, openssh-clients, python3, rsync]
+        state: present
+
+    - name: Evidence store
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: ["{{ pqc_store }}", "{{ pqc_runs_dir }}", "{{ pqc_latest_dir }}", "{{ pqc_scan_dir }}", "{{ pqc_www_dir }}"]
+
+    - name: Lab certificate authorities
+      ansible.builtin.include_tasks: tasks/common/pki.yml
+
+    - name: Report site folders
+      ansible.builtin.file:
+        path: "{{ item.p }}"
+        state: directory
+        mode: "{{ item.m }}"
+      loop: [{p: /etc/pki/nginx, m: "0755"}, {p: /etc/pki/nginx/private, m: "0700"}]
+
+    - name: Report site certificate (ECDSA P-256, browsers accept it; key exchange is hybrid PQ)
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -sha256
+          -subj "/O={{ pqc_org_name }}/CN=AAP-PQC reports"
+          -addext "subjectAltName=IP:{{ pqc_public_tools }},IP:{{ ansible_host }},DNS:tools.pqc.lab"
+          -keyout /etc/pki/nginx/private/reports.key -out /etc/pki/nginx/reports.crt
+        creates: /etc/pki/nginx/reports.crt
+
+    - name: Nginx site for reports and the SonarQube UI
+      ansible.builtin.template:
+        src: nginx-reports.conf.j2
+        dest: /etc/nginx/conf.d/pqc-reports.conf
+        mode: "0644"
+
+    - name: Let nginx proxy to SonarQube (SELinux)
+      ansible.builtin.command: setsebool -P httpd_can_network_connect 1
+      changed_when: false
+      failed_when: false
+
+    - name: Report index placeholder
+      ansible.builtin.template:
+        src: reports-index.html.j2
+        dest: "{{ pqc_www_dir }}/index.html"
+        mode: "0644"
+      vars:
+        pqc_index_runs: []
+
+    - name: Start nginx
+      ansible.builtin.shell: nginx -t && systemctl enable --now nginx && systemctl reload nginx
+      changed_when: false
+
+- name: "TOOLS | CBOMkit-theia (IBM Research / PQCA)"
+  hosts: tools
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Pull the CBOMkit-theia image (pinned release first, then latest, then edge)
+      ansible.builtin.shell: |
+        for i in {{ pqc_cbomkit_sources | map('quote') | join(' ') }}; do
+          for _ in 1 2 3; do
+            if podman pull -q "$i" >/dev/null 2>&1; then
+              podman tag "$i" {{ pqc_cbomkit_image | quote }} && echo "$i" && exit 0
+            fi
+            sleep 10
+          done
+        done
+        echo "could not pull any of: {{ pqc_cbomkit_sources | join(', ') }}" >&2
+        exit 1
+      register: pqc_cbomkit_pull
+      changed_when: false
+
+    - name: CBOMkit-theia image in use
+      ansible.builtin.debug:
+        msg: "{{ pqc_cbomkit_pull.stdout_lines | last }} tagged {{ pqc_cbomkit_image }}"
+
+    - name: Self-test on a lab CA certificate
+      ansible.builtin.shell: |
+        d=$(mktemp -d); cp {{ pqc_pki_dir }}/legacy-ca/ca.crt "$d/"
+        podman run --rm -v "$d":/scan:ro,Z {{ pqc_cbomkit_image }} dir /scan | jq -r '.components | length'
+        rm -rf "$d"
+      register: pqc_cbomkit_test
+      changed_when: false
+
+    - name: CBOMkit-theia works
+      ansible.builtin.assert:
+        that: (pqc_cbomkit_test.stdout_lines | last | default('0') | int) > 0
+        fail_msg: "CBOMkit-theia returned no components: {{ pqc_cbomkit_test.stdout }} {{ pqc_cbomkit_test.stderr }}"
+
+- name: "TOOLS | SonarQube with the Sonar cryptography plugin (CBOMkit-hyperion)"
+  hosts: tools
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Kernel settings for SonarQube's search engine
+      ansible.posix.sysctl:
+        name: "{{ item.k }}"
+        value: "{{ item.v }}"
+        sysctl_file: /etc/sysctl.d/99-sonarqube.conf
+      loop:
+        - {k: vm.max_map_count, v: "524288"}
+        - {k: fs.file-max, v: "131072"}
+
+    - name: SonarQube as a systemd service (Podman quadlet)
+      ansible.builtin.template:
+        src: sonarqube.container.j2
+        dest: /etc/containers/systemd/sonarqube.container
+        mode: "0644"
+      register: pqc_quadlet
+
+    - name: Start SonarQube
+      ansible.builtin.systemd_service:
+        name: sonarqube
+        state: started
+        daemon_reload: true
+      register: pqc_sonar_start
+
+    - name: Latest Sonar cryptography plugin release
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/cbomkit/sonar-cryptography/releases/latest
+        return_content: true
+      register: pqc_sonar_rel
+      retries: 3
+      delay: 5
+      until: pqc_sonar_rel is succeeded
+
+    # A release carries several jars (library, Go/C++ builds, sources); the default plugin jar is
+    # sonar-cryptography-plugin-<version>.jar. A C++ build would be ignored without sonar-cxx.
+    - name: Plugin download URL
+      ansible.builtin.set_fact:
+        pqc_sonar_jar_url: >-
+          {{ ((pqc_sonar_rel.json.assets | selectattr('name', 'match', '^sonar-cryptography-plugin-[0-9][0-9.]*\.jar$') | list)
+              + (pqc_sonar_rel.json.assets | selectattr('name', 'match', '^sonar-cryptography-plugin-.*\.jar$')
+                 | rejectattr('name', 'search', 'sources|javadoc|cpp|cxx|lib') | list)
+             ) | map(attribute='browser_download_url') | first | default('') }}
+
+    - name: The release has a plugin jar
+      ansible.builtin.assert:
+        that: pqc_sonar_jar_url | length > 0
+        fail_msg: "No sonar-cryptography-plugin-*.jar in release {{ pqc_sonar_rel.json.tag_name | default('?') }}: {{ pqc_sonar_rel.json.assets | map(attribute='name') | list }}"
+
+    - name: Where the extensions volume lives
+      ansible.builtin.command: podman volume inspect sonarqube_extensions --format '{{ '{{' }} .Mountpoint {{ '}}' }}'
+      register: pqc_sonar_ext
+      changed_when: false
+      retries: 12
+      delay: 5
+      until: pqc_sonar_ext.rc == 0
+
+    - name: Install the plugin (owned like the volume)
+      ansible.builtin.shell: |
+        set -e
+        p="{{ pqc_sonar_ext.stdout | trim }}/plugins"
+        mkdir -p "$p"
+        f="$p/$(basename '{{ pqc_sonar_jar_url }}')"
+        if [ ! -s "$f" ]; then
+          rm -f "$p"/sonar-cryptography-plugin-*.jar
+          curl -fsSL -o "$f" '{{ pqc_sonar_jar_url }}'
+          chown -R --reference="{{ pqc_sonar_ext.stdout | trim }}" "$p"
+          echo CHANGED
+        fi
+      register: pqc_sonar_plugin
+      changed_when: "'CHANGED' in pqc_sonar_plugin.stdout"
+
+    - name: Restart SonarQube to load the plugin
+      ansible.builtin.systemd_service:
+        name: sonarqube
+        state: restarted
+      when: pqc_sonar_plugin.changed
+
+    - name: Wait for SonarQube (first start takes a few minutes)
+      ansible.builtin.uri:
+        url: "{{ pqc_sonar_url }}/api/system/status"
+        return_content: true
+      register: pqc_sonar_status
+      retries: 60
+      delay: 10
+      until: (pqc_sonar_status.json.status | default('')) == 'UP'
+
+    - name: Set the SonarQube admin password (first run only)
+      ansible.builtin.uri:
+        url: "{{ pqc_sonar_url }}/api/users/change_password"
+        method: POST
+        user: admin
+        password: admin
+        force_basic_auth: true
+        body_format: form-urlencoded
+        body: {login: admin, previousPassword: admin, password: "{{ pqc_sonar_admin_password }}"}
+        status_code: [204, 401]
+      no_log: true
+
+    - name: Analysis token for AAP (regenerated on each setup)
+      ansible.builtin.shell: |
+        set -e
+        u='{{ pqc_sonar_url }}'
+        curl -fsS -u "admin:$SONAR_PW" -X POST "$u/api/user_tokens/revoke" -d name=aap-pqc >/dev/null 2>&1 || true
+        curl -fsS -u "admin:$SONAR_PW" -X POST "$u/api/user_tokens/generate" -d name=aap-pqc -d type=GLOBAL_ANALYSIS_TOKEN \
+          | jq -r .token > {{ pqc_store }}/sonar.token
+        chmod 600 {{ pqc_store }}/sonar.token
+        test -s {{ pqc_store }}/sonar.token
+      environment:
+        SONAR_PW: "{{ pqc_sonar_admin_password }}"
+      changed_when: true
+      no_log: true
+
+    - name: Is the cryptography plugin loaded?
+      ansible.builtin.uri:
+        url: "{{ pqc_sonar_url }}/api/plugins/installed"
+        user: admin
+        password: "{{ pqc_sonar_admin_password }}"
+        force_basic_auth: true
+        return_content: true
+      register: pqc_sonar_plugins
+
+    - name: Plugin check
+      ansible.builtin.assert:
+        that: pqc_sonar_plugins.content is search('(?i)crypto')
+        fail_msg: "The Sonar cryptography plugin is not loaded. Plugins: {{ pqc_sonar_plugins.json.plugins | default([]) | map(attribute='key') | list }}"
+
+    # The plugin writes cbom.json only when its rules (above all "Cryptographic Inventory (CBOM)") are
+    # active in the quality profile the project uses. Built-in "Sonar way" profiles cannot be edited, so
+    # the lab creates "AAP-PQC cryptography" for Java and Python, activates every rule of the plugin's
+    # repositories there and makes it the default.
+    - name: Quality profiles with the cryptography rules (Java, Python)
+      ansible.builtin.shell: |
+        set -e
+        u='{{ pqc_sonar_url }}'; a="admin:$SONAR_PW"; name='AAP-PQC cryptography'
+        for lang in java py; do
+          key=$(curl -fsS -u "$a" -G "$u/api/qualityprofiles/search" --data-urlencode "language=$lang" \
+                --data-urlencode "qualityProfile=$name" | jq -r '.profiles[0].key // empty')
+          if [ -z "$key" ]; then
+            key=$(curl -fsS -u "$a" -X POST "$u/api/qualityprofiles/create" --data-urlencode "name=$name" \
+                  --data-urlencode "language=$lang" | jq -r .profile.key)
+          fi
+          repos=$(curl -fsS -u "$a" -G "$u/api/rules/repositories" --data-urlencode "language=$lang" \
+                  | jq -r '[.repositories[] | select((.key + " " + .name) | test("crypto"; "i")) | .key] | join(",")')
+          [ -n "$repos" ] || { echo "NO-CRYPTO-RULES language=$lang"; exit 3; }
+          curl -fsS -u "$a" -X POST "$u/api/qualityprofiles/activate_rules" --data-urlencode "targetKey=$key" \
+               --data-urlencode "repositories=$repos" >/dev/null
+          curl -fsS -u "$a" -X POST "$u/api/qualityprofiles/set_default" --data-urlencode "qualityProfile=$name" \
+               --data-urlencode "language=$lang" >/dev/null
+          n=$(curl -fsS -u "$a" -G "$u/api/rules/search" --data-urlencode "qprofile=$key" --data-urlencode "activation=true" \
+              --data-urlencode "ps=1" | jq -r .total)
+          inv=$(curl -fsS -u "$a" -G "$u/api/rules/search" --data-urlencode "qprofile=$key" --data-urlencode "activation=true" \
+                --data-urlencode "q=Inventory" --data-urlencode "ps=5" | jq -r '.total')
+          echo "$lang profile=$key repositories=$repos active_rules=$n inventory_rules=$inv"
+        done
+      environment:
+        SONAR_PW: "{{ pqc_sonar_admin_password }}"
+      register: pqc_sonar_qp
+      changed_when: false
+      no_log: false
+
+    - name: CBOM rule is active for Java and Python
+      ansible.builtin.assert:
+        that:
+          - pqc_sonar_qp.stdout_lines | select('search', 'active_rules=[1-9]') | list | length == 2
+          - pqc_sonar_qp.stdout_lines | select('search', 'inventory_rules=[1-9]') | list | length == 2
+        fail_msg: "The cryptography rules are not active: {{ pqc_sonar_qp.stdout_lines }}"
+        success_msg: "{{ pqc_sonar_qp.stdout_lines }}"
+
+- name: "TOOLS | Pull the Sonar scanner image"
+  hosts: tools
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Sonar scanner CLI image
+      ansible.builtin.command: podman pull {{ pqc_sonar_scanner_image }}
+      changed_when: false
+      register: pqc_scanner_pull
+      retries: 3
+      delay: 10
+      until: pqc_scanner_pull is succeeded

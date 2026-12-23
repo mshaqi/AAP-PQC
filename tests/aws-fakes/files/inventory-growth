@@ -1,0 +1,38 @@
+# This is the AAP installer inventory file intended for the Container growth deployment topology.
+# (test fixture: same structure and placeholders as the inventory-growth file Red Hat ships)
+[automationgateway]
+aap.example.org
+
+[automationcontroller]
+aap.example.org
+
+[automationhub]
+aap.example.org
+
+[automationeda]
+aap.example.org
+
+[database]
+aap.example.org
+
+[all:vars]
+# ansible_connection=local
+postgresql_admin_username=postgres
+postgresql_admin_password=<set your own>
+registry_username=<your RHN username>
+registry_password=<your RHN password>
+redis_mode=standalone
+gateway_admin_password=<set your own>
+gateway_pg_host=aap.example.org
+gateway_pg_password=<set your own>
+controller_admin_password=<set your own>
+controller_pg_host=aap.example.org
+controller_pg_password=<set your own>
+controller_percent_memory_capacity=0.5
+hub_admin_password=<set your own>
+hub_pg_host=aap.example.org
+hub_pg_password=<set your own>
+hub_seed_collections=false
+eda_admin_password=<set your own>
+eda_pg_host=aap.example.org
+eda_pg_password=<set your own>

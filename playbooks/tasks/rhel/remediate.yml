@@ -1,0 +1,101 @@
+---
+# REMEDIATE a RHEL host: capability-aware, policy-first, zero-downtime.
+#   1. one system-wide crypto policy change with RHEL System Roles
+#   2. non-FIPS: ML-DSA identity from the PQC CA, served next to RSA (dual certificate)
+#      FIPS:     ECDSA P-384 identity from the FIPS CA (FIPS-approved), PQ key exchange via the policy
+- name: Remediate | facts
+  ansible.builtin.setup:
+    gather_subset: [min, network]
+
+- name: Remediate | re-scan to plan from current facts
+  pqc_host_scan:
+    cert_paths: "{{ pqc_cert_paths }}"
+    sbom_scope: crypto
+    probe_skip_ports: "{{ pqc_probe_skip_ports }}"
+  register: plan_scan
+  become: true
+
+- name: Remediate | build the plan
+  ansible.builtin.set_fact:
+    pqc_plan:
+      host: "{{ inventory_hostname }}"
+      mode: "{{ pqc_remediation_mode }}"
+      fips: "{{ plan_scan.capabilities.fips | bool }}"
+      policy_action: "{{ plan_scan.crypto_policy.recommendation.action }}"
+      policy_from: "{{ plan_scan.crypto_policy.current }}"
+      policy_target: "{{ plan_scan.crypto_policy.recommendation.target | default(plan_scan.crypto_policy.current, true) }}"
+      policy_reason: "{{ plan_scan.crypto_policy.recommendation.reason }}"
+      identity: >-
+        {{ 'mldsa' if (plan_scan.capabilities.mldsa_certificates | bool) else ('ecdsa' if (plan_scan.capabilities.fips | bool) else 'none') }}
+      has_nginx: "{{ ((plan_scan.webservers | default({})).nginx | default(none)) is not none }}"
+      ssh_pq: "{{ plan_scan.capabilities.ssh_mlkem | bool }}"
+
+- name: Remediate | the plan
+  ansible.builtin.debug:
+    msg:
+      - "{{ inventory_hostname }}  {{ plan_scan.os.pretty_name | default('') }}{{ '  [FIPS mode]' if pqc_plan.fips | bool else '' }}  mode={{ pqc_remediation_mode }}"
+      - "Crypto policy : {{ pqc_plan.policy_from }} -> {{ pqc_plan.policy_target if pqc_plan.policy_action == 'set' else '(no change)' }}"
+      - "  why         : {{ pqc_plan.policy_reason }}"
+      - "TLS identity  : {{ {'mldsa': 'add an ML-DSA certificate next to RSA (dual certificate)', 'ecdsa': 'add an ECDSA P-384 certificate (FIPS-approved); ML-DSA is not in the FIPS provider', 'none': 'keep RSA'}[pqc_plan.identity] }}"
+      - "SSH           : {{ 'hybrid ML-KEM via the policy' if pqc_plan.ssh_pq | bool else 'no ML-KEM in this OpenSSH' }}"
+
+- name: Remediate | apply the changes
+  when: pqc_remediation_mode == 'apply'
+  block:
+    - name: Remediate | system-wide crypto policy with RHEL System Roles
+      ansible.builtin.include_tasks: ../common/crypto_policy.yml
+      vars:
+        pqc_policy_target: "{{ pqc_plan.policy_target }}"
+      args:
+        apply:
+          become: true
+      when: pqc_plan.policy_action == 'set'
+
+    - name: Remediate | post-quantum (ML-DSA) identity from the PQC root CA
+      ansible.builtin.include_tasks: ../common/issue_cert.yml
+      vars:
+        cert_name: mldsa
+        cert_ca: pqc-ca
+        cert_keygen: "-algorithm {{ pqc_leaf_algorithm }}"
+        cert_ext: v3_server_pq
+      when: pqc_plan.identity == 'mldsa'
+
+    - name: Remediate | FIPS-approved ECDSA P-384 identity from the FIPS CA
+      ansible.builtin.include_tasks: ../common/issue_cert.yml
+      vars:
+        cert_name: ecdsa
+        cert_ca: fips-ca
+        cert_keygen: "-algorithm EC -pkeyopt ec_paramgen_curve:P-384"
+        cert_ext: v3_server_pq
+      when: pqc_plan.identity == 'ecdsa'
+
+    - name: Remediate | serve both identities
+      ansible.builtin.template:
+        src: nginx-pqc-demo.conf.j2
+        dest: /etc/nginx/conf.d/pqc-demo.conf
+        mode: "0644"
+        backup: true
+      vars:
+        pqc_identities: "{{ ['rsa'] + ([pqc_plan.identity] if pqc_plan.identity != 'none' else []) }}"
+      become: true
+      when: pqc_plan.has_nginx | bool
+
+    - name: Remediate | check nginx, then restart nginx and sshd so they load the new policy
+      ansible.builtin.shell: "{{ 'nginx -t && systemctl restart nginx && ' if pqc_plan.has_nginx | bool else '' }}systemctl restart sshd"
+      changed_when: true
+      become: true
+
+    - name: Remediate | reconnect so Ansible's own channel renegotiates its key exchange
+      ansible.builtin.meta: reset_connection
+
+    - name: Remediate | wait for HTTPS
+      ansible.builtin.wait_for:
+        port: "{{ pqc_tls_port }}"
+        timeout: 60
+      when: pqc_plan.has_nginx | bool
+
+- name: Remediate | save the plan
+  ansible.builtin.include_tasks: ../common/save.yml
+  vars:
+    ev_name: remediate
+    ev_data: "{{ pqc_plan }}"

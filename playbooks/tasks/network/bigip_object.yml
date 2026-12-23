@@ -1,0 +1,25 @@
+---
+# Create or update one BIG-IP object over iControl REST (runs in the execution environment).
+#   vars: bigip_kind (e.g. ltm/cipher/rule), bigip_name, bigip_body (properties, without name)
+- name: "BIG-IP | read {{ bigip_kind }}/{{ bigip_name }}"
+  ansible.builtin.uri:
+    url: "{{ pqc_bigip_api }}/{{ bigip_kind }}/~Common~{{ bigip_name }}"
+    url_username: "{{ pqc_bigip_user }}"
+    url_password: "{{ pqc_bigip_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    status_code: [200, 404]
+  register: pqc_bigip_obj
+
+- name: "BIG-IP | {{ 'update' if pqc_bigip_obj.status == 200 else 'create' }} {{ bigip_kind }}/{{ bigip_name }}"
+  ansible.builtin.uri:
+    url: "{{ pqc_bigip_api }}/{{ bigip_kind }}{{ ('/~Common~' ~ bigip_name) if pqc_bigip_obj.status == 200 else '' }}"
+    method: "{{ 'PATCH' if pqc_bigip_obj.status == 200 else 'POST' }}"
+    url_username: "{{ pqc_bigip_user }}"
+    url_password: "{{ pqc_bigip_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body: "{{ bigip_body | combine({} if pqc_bigip_obj.status == 200 else {'name': bigip_name, 'partition': 'Common'}) }}"
+    status_code: [200]
+  changed_when: true

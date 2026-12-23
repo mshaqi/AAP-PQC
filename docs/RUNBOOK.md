@@ -1,0 +1,180 @@
+# Runbook: build the AAP-PQC lab from AWS CloudShell
+
+Total time: about 75 minutes the first time (you wait most of it), plus about 20 minutes if you add the
+FIPS + PIV green image. Every command is in `aws/aap-pqc-lab.sh`; you never type AWS CLI by hand.
+
+## 0. What you need
+
+| Item | Where | Notes |
+|---|---|---|
+| AWS account and region | any region with RHEL 10.3, Windows Server 2025 and F5 BIG-IP VE 17.5.1+ PAYG AMIs (us-east-1 is fine) | Use a lab account. Your user needs CloudFormation and EC2 (instances, key pairs, AMI copy, Elastic IPs) and SSM read; AdministratorAccess is simplest. EC2 quota **Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances** ≥ 16 vCPUs (18 with the green image) plus whatever already runs there (new accounts are often lower: Service Quotas > Amazon EC2 > Request increase, ask for 32). `plan` and `up` check it. |
+| F5 BIG-IP Marketplace subscription | AWS Marketplace > Manage subscriptions: **F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps)** must be active (or Discover products > search **F5 BIG-IP Virtual Edition PAYG 25Mbps** > View purchase options > Subscribe; GOOD or BETTER PAYG also work: the demo needs only LTM) | One time per account. Do not click Launch there; `up` launches it. `plan`/`up` dry-run F5 pay-as-you-go images 17.5.1 or later (BEST 25Mbps first, newest release first) and use the first your subscription can launch. To force an image: Marketplace > your subscription > Continue to configuration > copy the AMI ID, then `PQC_BIGIP_AMI=ami-... ./aws/aap-pqc-lab.sh up`. |
+| Red Hat registry service account | https://access.redhat.com/terms-based-registry/ > New Service Account | Username looks like `1234567\|aap-pqc`, plus a long token. |
+| AAP 2.7 containerized setup (online) | https://access.redhat.com/downloads/content/480/ > **Ansible Automation Platform 2.7 Containerized Setup** | A few MB. Not the "bundle" (gigabytes; CloudShell has 1 GB). |
+| AAP subscription manifest | console.redhat.com > Subscriptions > Manifests > Create manifest (type Satellite 6.x) > add your AAP subscription > Export | A `.zip`. |
+| Your laptop's public IP | open https://checkip.amazonaws.com on the laptop | For the AAP UI, the reports and RDP in your browser. |
+| This repository on GitHub, public | step 1 | AAP syncs the project from GitHub. |
+
+## 1. Put the repository on GitHub (once)
+
+From the folder with these files on your laptop:
+
+```bash
+cd AAP-PQC
+git init -b main && git add -A && git commit -m "AAP-PQC lab"
+git remote add origin https://github.com/mshaqi/AAP-PQC.git
+git push -u origin main
+```
+
+Make the repository public (GitHub > Settings > General > Danger Zone > Change visibility), or AAP cannot
+sync it without a credential. `up` checks this and stops early if it cannot read the repository.
+Nothing secret is in the repository: passwords and keys are generated in CloudShell and stored as AAP
+credentials.
+
+## 2. Open CloudShell and upload two files
+
+1. AWS console > choose the region (top right) > CloudShell icon (or https://console.aws.amazon.com/cloudshell).
+2. **Actions > Upload file**: the setup tarball `ansible-automation-platform-containerized-setup-2.7-*.tar.gz`.
+3. **Actions > Upload file**: the manifest `.zip`.
+
+Both land in your CloudShell home folder, where `init` finds them.
+
+## 3. Get the lab and initialize it
+
+```bash
+git clone https://github.com/mshaqi/AAP-PQC.git
+cd AAP-PQC
+./aws/aap-pqc-lab.sh init
+```
+
+`init` asks four things and checks each one:
+
+1. registry service account (tested against Red Hat's registry token service, the same check `podman login registry.redhat.io` makes),
+2. the setup tarball (must contain `inventory-growth`),
+3. the manifest (must contain `consumer_export.zip`),
+4. your laptop IP (Enter to skip; set it later with `./aws/aap-pqc-lab.sh myip <ip>`),
+
+then optionally a Red Hat Trusted Profile Analyzer API you run yourself (most people answer **N** and
+upload CBOMs by hand in console.redhat.com). It generates the lab passwords and keeps everything in
+`~/.aap-pqc-lab/aap-pqc-lab-<region>/` (mode 600). It also prints your AWS account number: you need it
+for the green image.
+
+## 4. Check, then build
+
+```bash
+./aws/aap-pqc-lab.sh plan      # 1 minute, creates nothing: AWS access, GitHub repo, AMIs, F5 subscription, vCPU quota
+./aws/aap-pqc-lab.sh up
+```
+
+Run `plan` until it ends with `plan complete: nothing was created`; every stop it can hit tells you the fix.
+
+What happens, in order:
+
+| Step | Time | What you see |
+|---|---|---|
+| checks (the same as `plan`): GitHub repository readable, AMIs found (RHEL 10.3, Windows Server 2025, a BIG-IP 17.5.1+ image your F5 subscription can launch), vCPU quota, key pair | 1 min | `OK` lines |
+| CloudFormation: VPC, security groups (only your CloudShell IP and laptop IP), 5 or 6 instances, 2 Elastic IPs | 5 min | `stack aap-pqc-lab: CREATE_COMPLETE` |
+| first boot of every machine (RHEL waits for its Red Hat repositories, see below); WinRM on Windows; BIG-IP iControl REST on 8443, its admin password set once (pay-as-you-go images start with the instance ID; SSH + tmsh as the fallback), then licensing and provisioning (`sys ready`) | 5-15 min | one `OK` per machine |
+| AAP 2.7 containerized install (growth topology) on the AAP host | 25-40 min | a progress line every minute |
+| configuration as code in the supported EE, then the `PQC \| Lab \| Bootstrap` workflow: reachability, tools server (report site, lab CAs, CBOMkit-theia, SonarQube with the Sonar cryptography plugin and rules), every platform put in its "before" state | 15-25 min | task names, then `bootstrap workflow successful` |
+| `check` (15 rows) and the URLs | 1 min | `RESULT: READY` |
+
+**RHEL repositories on first boot:** RHEL 10.1+ images on AWS turn their RHUI repositories off at first
+boot and register to Red Hat's CDN instead (outbound HTTPS to subscription.rhsm.redhat.com and
+cdn.redhat.com; the lab subnet has it). The first-boot script waits up to 5 minutes for BaseOS/AppStream
+and runs `rhui-reenable` if registration cannot finish ([Red Hat KB 7134382](https://access.redhat.com/node/7134382)).
+
+**If CloudShell times out or you close the tab:** open CloudShell again, `cd AAP-PQC`, run
+`./aws/aap-pqc-lab.sh up` again. The AAP installer keeps running on the AAP host; `up` picks up where it
+was (existing stack kept, installer polled, configuration re-applied). Every step is safe to rerun.
+
+## 5. Open the lab in your browser
+
+```bash
+./aws/aap-pqc-lab.sh urls
+./aws/aap-pqc-lab.sh secrets     # AAP admin, BIG-IP admin, Windows, SonarQube passwords
+```
+
+- **AAP**: `https://<AAP IP>/`, user `admin`. Accept the self-signed certificate.
+- **Reports**: `https://<tools IP>/reports/` (the report site negotiates hybrid ML-KEM with current browsers).
+- **SonarQube**: `https://<tools IP>/sonar/`.
+- **BIG-IP**: GUI `https://<BIG-IP IP>:8443/`, user `admin`; the demo site (TLS 1.3 virtual server) `https://<BIG-IP IP>/`.
+- **Windows**: RDP to `<Windows IP>`, user `ansible`.
+
+Your browser can reach these only from the laptop IP you gave (`myip` changes it).
+
+## 6. Add the FIPS + PIV green image (optional)
+
+Build it in Red Hat Image Builder ([GREEN-IMAGE.md](GREEN-IMAGE.md)), share it with your AWS account, then:
+
+```bash
+./aws/aap-pqc-lab.sh green-ami ami-0123456789abcdef0   # copies it into your account (Image Builder shares expire after 14 days)
+./aws/aap-pqc-lab.sh up                                 # adds fips-piv, enables it in AAP, prepares it (PIV, FIPS:NO-PQ)
+```
+
+## 7. Validate
+
+```bash
+./aws/aap-pqc-lab.sh check
+./aws/aap-pqc-lab.sh run reach    # the AAP job "PQC | Lab | 0 Reachability": SSH, WinRM, BIG-IP REST
+```
+
+## 8. Run the demo
+
+In AAP: **Automation Execution > Templates > `PQC | E2E | RHEL` > Launch**, answer the survey
+(scanner `all`, mode `apply`). Then `PQC | E2E | Windows`, `PQC | E2E | Network`, `PQC | E2E | RHEL FIPS+PIV`.
+Or from CloudShell:
+
+```bash
+./aws/aap-pqc-lab.sh run rhel
+./aws/aap-pqc-lab.sh run windows
+./aws/aap-pqc-lab.sh run network
+./aws/aap-pqc-lab.sh run fips '{"pqc_scanner": "native"}'
+```
+
+Each run ends with the report URL. The talk track is in [DEMO-SCRIPT.md](DEMO-SCRIPT.md).
+
+Reset for the next audience: `./aws/aap-pqc-lab.sh run reset` (or the job template `PQC | Lab | 9 Reset to before`).
+
+## 9. Day 2
+
+| Need | Command |
+|---|---|
+| Stop paying for compute | `./aws/aap-pqc-lab.sh stop` (disks and the AAP/tools IPs are kept) |
+| Start again | `./aws/aap-pqc-lab.sh start`, then `check` |
+| Changed `casc/vars` and pushed | `./aws/aap-pqc-lab.sh casc` |
+| Changed playbooks and pushed | nothing: the project syncs on every launch |
+| New CloudShell IP | any command updates the security group by itself |
+| Log in to a machine | `./aws/aap-pqc-lab.sh ssh aap` (or `tools`, `rhel10`, `fips`) |
+| Installer log | `./aws/aap-pqc-lab.sh ssh aap`, then `less ~/pqc/install.log` |
+
+## 10. Delete everything
+
+```bash
+./aws/aap-pqc-lab.sh clean
+```
+
+Lists what the lab created in the region (stack, instances, key pair, copied green image and its
+snapshot, local lab folder), asks you to type `clean`, deletes it, then re-queries AWS and prints
+`RESULT: CLEAN`. Your Image Builder image and the uploaded setup files are not touched.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `AAP cannot read https://github.com/...` | repository private or not pushed | step 1 |
+| `cannot launch any F5 BIG-IP pay-as-you-go image yet` | no active F5 PAYG subscription (or only BYOL) | step 0, wait until it shows an agreement in Manage subscriptions, `plan` again |
+| `no RHEL 10.3 pay-as-you-go AMI` | region without it yet | other region, or `PQC_RHEL_AMI=ami-... ./aws/aap-pqc-lab.sh up` |
+| `EC2 quota ... is N vCPUs` | account vCPU quota below what the lab needs | Service Quotas > Amazon EC2 > Running On-Demand Standard instances > Request increase (32), `plan` again |
+| `could not dry-run the BIG-IP here` | your role cannot dry-run `ec2:RunInstances` | the first candidate image is used; if the stack fails on the BIG-IP, set `PQC_BIGIP_AMI` from your Marketplace subscription |
+| `registry.redhat.io refused the service account` | wrong username or token, or the token was regenerated | copy both again from the registry service account page, `init` again |
+| first boot never finishes on a RHEL host | no Red Hat repositories (CDN registration and RHUI both failed) | `ssh rhel10` (or `aap`/`tools`), `sudo cat /var/log/cloud-init-output.log`, `sudo dnf repolist` |
+| stack `ROLLBACK_COMPLETE` (often vCPU quota) | the reason is printed | raise the quota (Service Quotas > EC2 > Running On-Demand Standard instances), `up` again |
+| installer fails | the last 25 log lines are printed | usually registry login or memory; fix, `up` again (safe to rerun) |
+| Windows WinRM does not answer | first boot of Windows takes 10+ minutes | wait, `up` again |
+| bootstrap workflow failed | open it in AAP > Automation Execution > Jobs | fix, then `./aws/aap-pqc-lab.sh run bootstrap` |
+| SonarQube job step fails | newest plugin and newest Community Build out of step (plugin 1.8.0 needs SonarQube 26.1+) | set `pqc_sonar_image` to a pinned tag in `playbooks/group_vars/all.yml`, push, `run bootstrap` |
+| `could not set the BIG-IP admin password` | first boot not finished, or neither the instance-ID password nor SSH as admin worked | EC2 > aap-pqc-bigip > Get system log; `./aws/aap-pqc-lab.sh ssh bigip` then `modify auth user admin password <the one secrets shows>`; `up` again |
+| BIG-IP preflight: not ready | pay-as-you-go licensing still running after first boot | wait 5 minutes, rerun the job |
+| Network proof `server-side` is WARN | the app server (rhel10) still has `DEFAULT:NO-PQ` | run `PQC | E2E | RHEL` first, then the network workflow again |
+| `fips-piv` FIPS mode OFF | image built without **Enable FIPS mode** | rebuild the image ([GREEN-IMAGE.md](GREEN-IMAGE.md)) |

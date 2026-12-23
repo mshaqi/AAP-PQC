@@ -1,0 +1,38 @@
+---
+# AAP-native active scan: every TLS client profile against every TLS port, and the SSH key-exchange
+# matrix (X25519 and NIST-curve hybrids) from both the tools host and the AAP execution environment.
+- name: Native | TLS client matrix from the tools host
+  pqc_tls_probe:
+    host: "{{ pqc_address }}"
+    ports: "{{ [pqc_windows_tls_port] if pqc_platform == 'windows' else [443] }}"
+    probes: "{{ pqc_discovery_probes + [{'name': 'cnsa2-kex', 'groups': 'SecP384r1MLKEM1024'}] }}"
+    timeout: "{{ pqc_probe_timeout }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  register: pqc_native_tls
+
+- name: Native | SSH key-exchange matrix (Linux)
+  when: pqc_platform in ['rhel', 'fips']
+  block:
+    - name: Native | from the tools host (RHEL 10.3 client)
+      pqc_ssh_probe:
+        host: "{{ pqc_address }}"
+        user: "{{ ansible_user | default(omit) }}"
+      delegate_to: "{{ pqc_tools_host }}"
+      register: pqc_native_ssh_tools
+
+    - name: Native | from the AAP execution environment
+      pqc_ssh_probe:
+        host: "{{ pqc_address }}"
+        user: "{{ ansible_user | default(omit) }}"
+      delegate_to: localhost
+      become: false
+      register: pqc_native_ssh_aap
+
+- name: Native | keep the result
+  ansible.builtin.set_fact:
+    pqc_native_scan:
+      tls: "{{ pqc_native_tls.endpoints | default([]) }}"
+      ssh:
+        "RHEL 10.3 admin client": "{{ pqc_native_ssh_tools | default({}) }}"
+        "AAP execution environment": "{{ pqc_native_ssh_aap | default({}) }}"

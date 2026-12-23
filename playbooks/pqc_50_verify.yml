@@ -1,0 +1,72 @@
+---
+# PQC | 5 VERIFY: prove it from the outside, re-inventory (phase after), CBOM after.
+- name: "VERIFY | {{ pqc_platform | default('rhel') }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  gather_facts: false
+  vars_files: [vars/fips_cmvp.yml]
+  vars:
+    pqc_phase: after
+    pqc_probe_set: >-
+      {{ pqc_verify_probes_fips if pqc_platform == 'fips'
+         else (pqc_verify_probes_windows if pqc_platform == 'windows'
+               else (pqc_verify_probes_network if pqc_platform == 'network' else pqc_verify_probes)) }}
+  tasks:
+    - name: Evidence folders
+      ansible.builtin.include_tasks: tasks/common/run_dirs.yml
+
+    - name: Re-inventory with strict verification clients
+      ansible.builtin.include_tasks: "tasks/{{ 'rhel' if pqc_platform in ['rhel', 'fips'] else pqc_platform }}/inventory.yml"
+
+    - name: PIV enforcement checks (FIPS + PIV host)
+      ansible.builtin.include_tasks: tasks/fips/piv_verify.yml
+      when: pqc_platform == 'fips'
+
+    - name: Proofs - RHEL
+      ansible.builtin.set_fact:
+        pqc_host_proofs: "{{ tls | pqc_proofs(ssh_aap, scan, pqc_meta) | pqc_ssh_proof_adjust(ssh_tools, ssh_aap) }}"
+      when: pqc_platform == 'rhel'
+
+    - name: Proofs - FIPS + PIV
+      ansible.builtin.set_fact:
+        pqc_host_proofs: >-
+          {{ (tls | pqc_proofs(ssh_aap, scan, pqc_meta) | rejectattr('id', 'equalto', 'ssh-kex') | list)
+             + (tls | pqc_fips_proofs({'RHEL 10.3 admin client': ssh_tools, 'AAP execution environment': ssh_aap},
+                                      pqc_piv, pqc_fips, pqc_meta)) }}
+      when: pqc_platform == 'fips'
+
+    - name: Proofs - Windows
+      ansible.builtin.set_fact:
+        pqc_host_proofs: "{{ tls | pqc_win_proofs(pqc_win.result, pqc_meta) }}"
+      when: pqc_platform == 'windows'
+
+    - name: Proofs - network
+      ansible.builtin.set_fact:
+        pqc_host_proofs: "{{ tls | pqc_net_proofs(pqc_bigip, pqc_bigip_backend_obs, pqc_meta) }}"
+      when: pqc_platform == 'network'
+
+    - name: Save the proofs
+      ansible.builtin.include_tasks: tasks/common/save.yml
+      vars:
+        ev_name: proofs
+        ev_data: "{{ pqc_host_proofs }}"
+
+- name: "VERIFY | the proof"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Proofs
+      ansible.builtin.set_fact:
+        pqc_all_proofs: >-
+          {{ groups['all'] | map('extract', hostvars) | selectattr('pqc_host_proofs', 'defined')
+             | map(attribute='pqc_host_proofs') | flatten }}
+
+    - name: Result
+      ansible.builtin.debug:
+        msg: "{{ ['PQC PROOF | ' ~ (pqc_platform | default('rhel')), ''] + (pqc_all_proofs | pqc_proof_console) }}"
+
+    - name: Nothing may fail
+      ansible.builtin.assert:
+        that: pqc_all_proofs | selectattr('result', 'equalto', 'fail') | list | length == 0
+        fail_msg: "{{ pqc_all_proofs | selectattr('result', 'equalto', 'fail') | map(attribute='label') | list }}"
+        success_msg: "All proofs passed (warnings and informational items are listed above)."
+      when: pqc_verify_strict | default(false) | bool

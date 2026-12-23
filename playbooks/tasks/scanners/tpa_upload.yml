@@ -1,0 +1,57 @@
+---
+# Red Hat Trusted Profile Analyzer: upload the merged CBOMs (RHTPA 2 REST API, OIDC client credentials).
+# Without the "PQC Lab - TPA" credential the job prints how to upload them by hand in the Hybrid Cloud
+# Console (Trusted Profile Analyzer > SBOMs > Generate vulnerability report; CycloneDX 1.6 accepted).
+#   vars: pqc_tpa_files (list of {name, path})
+- name: TPA | not configured
+  ansible.builtin.debug:
+    msg:
+      - "TPA upload skipped: no TPA API URL/OIDC client in the 'PQC Lab - TPA' credential."
+      - "Upload by hand: console.redhat.com > Trusted Profile Analyzer > SBOMs > Generate vulnerability report, then drop:"
+      - "{{ pqc_tpa_files | map(attribute='name') | list }}"
+      - "from {{ pqc_reports_url }}/{{ pqc_run_key }}/{{ pqc_platform }}/"
+  when: pqc_tpa_api_url | length == 0 or pqc_tpa_client_id | length == 0
+
+- name: TPA | upload
+  when: pqc_tpa_api_url | length > 0 and pqc_tpa_client_id | length > 0
+  block:
+    - name: TPA | access token (client credentials)
+      ansible.builtin.uri:
+        url: "{{ pqc_tpa_token_url }}"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: client_credentials
+          client_id: "{{ pqc_tpa_client_id }}"
+          client_secret: "{{ pqc_tpa_client_secret }}"
+        return_content: true
+      register: pqc_tpa_token
+      no_log: true
+      delegate_to: localhost
+
+    - name: TPA | read the CBOMs
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ pqc_tpa_files }}"
+      register: pqc_tpa_docs
+
+    - name: TPA | POST /api/v2/sbom
+      ansible.builtin.uri:
+        url: "{{ pqc_tpa_api_url | regex_replace('/$', '') }}/api/v2/sbom?labels.source=aap-pqc&labels.platform={{ pqc_platform }}&labels.run={{ pqc_run_key }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ pqc_tpa_token.json.access_token }}"
+          Content-Type: application/json
+        body: "{{ item.content | b64decode }}"
+        body_format: raw
+        status_code: [200, 201, 202]
+        return_content: true
+      loop: "{{ pqc_tpa_docs.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      register: pqc_tpa_post
+      delegate_to: localhost
+
+    - name: TPA | uploaded
+      ansible.builtin.debug:
+        msg: "{{ pqc_tpa_post.results | map(attribute='item.item.name') | list }} uploaded to {{ pqc_tpa_api_url }}"

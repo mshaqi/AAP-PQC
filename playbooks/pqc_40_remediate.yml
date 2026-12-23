@@ -1,0 +1,23 @@
+---
+# PQC | 4 REMEDIATE: apply (or, with pqc_remediation_mode=check, only plan) the PQC changes.
+- name: "REMEDIATE | {{ pqc_platform | default('rhel') }} ({{ pqc_remediation_mode | default('apply') }})"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  gather_facts: false
+  serial: "{{ pqc_serial | default('100%') }}"
+  tasks:
+    - name: Evidence folders
+      ansible.builtin.include_tasks: tasks/common/run_dirs.yml
+
+    - name: Lab CAs (post-quantum and FIPS issuing CAs)
+      ansible.builtin.include_tasks: tasks/common/pki.yml
+      when: pqc_platform in ['rhel', 'fips']
+
+    - name: Remediate
+      ansible.builtin.include_tasks: "tasks/{{ 'rhel' if pqc_platform in ['rhel', 'fips'] else pqc_platform }}/remediate.yml"
+
+    - name: FIPS host - optional hybrid-only key exchange (survey pqc_fips_enforce_hybrid_only)
+      ansible.builtin.include_tasks: tasks/fips/hybrid_only.yml
+      when:
+        - pqc_platform == 'fips'
+        - pqc_remediation_mode == 'apply'
+        - pqc_fips_enforce_hybrid_only | bool

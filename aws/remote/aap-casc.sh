@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# aap-casc.sh - runs ON the AAP host as user "aap" (aap-pqc-lab.sh copies it there).
+#
+#   apply [bootstrap]      apply casc/configure.yml from ~/pqc/repo inside the supported EE
+#                          (bootstrap = also launch "PQC | Lab | Bootstrap" and wait for it)
+#   launch <name> [json]   launch a workflow or job template by name, wait, print the result
+#   ping                   is the platform gateway answering?
+#
+# Reads ~/pqc/install.env (AAP_ADMIN_PASSWORD, REGISTRY_*) and ~/pqc/repo/casc/secrets.yml.
+# secrets.yml is deleted when apply finishes, whatever the result.
+# ---------------------------------------------------------------------------
+set -euo pipefail
+W="$HOME/pqc"
+REPO="$W/repo"
+EE=registry.redhat.io/ansible-automation-platform-27/ee-supported-rhel9:latest
+URL=https://aap.pqc.lab
+API="$URL/api/controller/v2"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+# shellcheck disable=SC1091
+. "$W/install.env"
+
+ping_gw() { curl -ksf --max-time 10 "$URL/api/gateway/v1/ping/" >/dev/null; }
+
+apply() {
+  local boot=false
+  [ "${1:-}" = bootstrap ] && boot=true
+  [ -f "$REPO/casc/configure.yml" ] || die "$REPO/casc/configure.yml is missing"
+  [ -f "$REPO/casc/secrets.yml" ] || die "$REPO/casc/secrets.yml is missing"
+  trap 'rm -f "$REPO/casc/secrets.yml"' EXIT
+  ping_gw || die "the platform gateway does not answer at $URL"
+  printf '%s' "$REGISTRY_PASSWORD" | podman login --username "$REGISTRY_USERNAME" --password-stdin registry.redhat.io >/dev/null
+  podman pull -q "$EE" >/dev/null
+  podman run --rm --network host --user 0:0 \
+    -v "$REPO":/runner/project:Z -w /runner/project \
+    -e AAP_HOSTNAME="$URL" -e AAP_USERNAME=admin -e AAP_PASSWORD="$AAP_ADMIN_PASSWORD" \
+    -e CONTROLLER_OPTIONAL_API_URLPATTERN_PREFIX=/api/controller/ \
+    -e ANSIBLE_FORCE_COLOR=0 -e ANSIBLE_STDOUT_CALLBACK=default -e ANSIBLE_CALLBACK_RESULT_FORMAT=yaml \
+    "$EE" ansible-playbook casc/configure.yml -e @casc/secrets.yml -e "pqc_casc_launch_bootstrap=$boot"
+}
+
+api() {  # api <GET|POST> <path> [json]
+  curl -ksS --fail-with-body -u "admin:$AAP_ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+    -X "$1" "$API$2" ${3:+--data "$3"}
+}
+
+launch() {
+  local name="${1:-}" extra="${2:-}" enc kind id job status i=0
+  [ -n "$name" ] || die "usage: launch <workflow or job template name> [extra_vars json]"
+  enc="$(jq -rn --arg n "$name" '$n|@uri')"
+  for kind in workflow_job_templates job_templates; do
+    id="$(api GET "/$kind/?name=$enc" | jq -r '.results[0].id // empty')"
+    [ -n "$id" ] && break
+  done
+  [ -n "$id" ] || die "no workflow or job template named '$name'"
+  job="$(api POST "/$kind/$id/launch/" "${extra:+{\"extra_vars\": $extra}}" | jq -r '.id')"
+  [ -n "$job" ] && [ "$job" != null ] || die "launch refused"
+  local jobs=jobs ui=playbook
+  if [ "$kind" = workflow_job_templates ]; then jobs=workflow_jobs; ui=workflow; fi
+  echo "launched '$name' -> $URL/execution/jobs/$ui/$job/output (id $job)"
+  while :; do
+    status="$(api GET "/$jobs/$job/" | jq -r .status)"
+    case "$status" in
+      successful) echo "RESULT successful"; break ;;
+      failed|error|canceled) echo "RESULT $status"; break ;;
+    esac
+    i=$((i + 1)); [ $((i % 6)) -eq 0 ] && echo "  ... $status ($((i * 10)) s)"
+    sleep 10
+  done
+  if [ "$jobs" = workflow_jobs ]; then
+    api GET "/workflow_jobs/$job/workflow_nodes/?page_size=50" \
+      | jq -r '.results[] | select(.summary_fields.job) | "  \(.summary_fields.job.status)\t\(.summary_fields.job.name)"' | sort -k2
+  fi
+  [ "$status" = successful ]
+}
+
+case "${1:-}" in
+  apply)  shift; apply "${1:-}" ;;
+  launch) shift; launch "$@" ;;
+  ping)   if ping_gw; then echo UP; else echo DOWN; exit 1; fi ;;
+  *) sed -n '2,12p' "$0"; exit 1 ;;
+esac

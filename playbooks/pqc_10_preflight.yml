@@ -1,0 +1,56 @@
+---
+# PQC | 1 PREFLIGHT: reachability, versions and PQC capability for one platform.
+#   extra var pqc_platform: rhel | fips | windows | network
+- name: "PREFLIGHT | {{ pqc_platform | default('rhel') }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  gather_facts: false
+  vars_files: [vars/fips_cmvp.yml]
+  tasks:
+    - name: Evidence folders
+      ansible.builtin.include_tasks: tasks/common/run_dirs.yml
+
+    - name: Platform checks
+      ansible.builtin.include_tasks: "tasks/{{ pqc_platform }}/preflight.yml"
+
+    - name: The probe client on the tools host (OpenSSL 3.5 with ML-KEM/ML-DSA)
+      ansible.builtin.shell: echo "$(openssl version | awk '{print $2}') $(openssl list -kem-algorithms | grep -ci mlkem)"
+      register: pqc_probe_client
+      changed_when: false
+      delegate_to: "{{ pqc_tools_host }}"
+      run_once: true
+
+    - name: Add the probe-client check
+      ansible.builtin.set_fact:
+        pqc_preflight: >-
+          {{ pqc_preflight + [{'host': pqc_tools_host, 'check': 'Probe client has OpenSSL 3.5 with ML-KEM',
+             'status': 'PASS' if (pqc_probe_client.stdout.split()[1] | default('0') | int) > 0 else 'FAIL',
+             'detail': 'OpenSSL ' ~ (pqc_probe_client.stdout.split()[0] | default('?')),
+             'fix': 'The tools host must run RHEL 10.1+.'}] }}
+
+    - name: Save
+      ansible.builtin.include_tasks: tasks/common/save.yml
+      vars:
+        ev_name: preflight
+        ev_data: "{{ pqc_preflight }}"
+
+- name: "PREFLIGHT | result"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Collect
+      ansible.builtin.set_fact:
+        pqc_pf_all: >-
+          {{ groups['all'] | map('extract', hostvars) | selectattr('pqc_preflight', 'defined')
+             | map(attribute='pqc_preflight') | flatten | unique | list }}
+
+    - name: Preflight table
+      ansible.builtin.debug:
+        msg: "{{ pqc_pf_all | pqc_preflight_table('PREFLIGHT | ' ~ (pqc_platform | default('rhel'))) }}"
+
+    - name: Ready?
+      ansible.builtin.assert:
+        that:
+          - pqc_pf_all | length > 0
+          - pqc_pf_all | selectattr('status', 'equalto', 'FAIL') | list | length == 0
+        fail_msg: "Preflight found blocking problems (FAIL rows above)."
+        success_msg: "READY"

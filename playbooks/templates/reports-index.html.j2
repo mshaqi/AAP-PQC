@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>AAP-PQC reports</title>
+<style>body{font-family:"Red Hat Text",Arial,sans-serif;margin:0;color:#151515}header{background:#151515;color:#fff;padding:24px 40px;border-bottom:6px solid #e00}
+main{padding:24px 40px;max-width:1100px}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px;border-bottom:1px solid #d2d2d2}
+th{font-size:11px;text-transform:uppercase;color:#6a6e73}a{color:#0066cc}.s{font-weight:700}</style></head>
+<body><header><h1 style="margin:0">Post-quantum readiness reports</h1><div>{{ pqc_org_name }} &middot; Ansible Automation Platform PQC lab</div></header>
+<main>
+{% if pqc_index_runs | length == 0 %}<p>No reports yet. Run a workflow such as <b>PQC | E2E | RHEL</b> in Ansible Automation Platform.</p>{% endif %}
+<table><tr><th>Generated (UTC)</th><th>Run</th><th>Platform</th><th>Hosts</th><th>Readiness</th><th>Proofs</th><th>Scanners</th></tr>
+{% for r in pqc_index_runs %}<tr><td>{{ r.generated_at }}</td><td><a href="{{ r.run }}/{{ r.platform }}/">{{ r.run }}</a></td><td><a href="{{ r.run }}/{{ r.platform }}/">{{ r.label }}</a></td>
+<td>{{ r.hosts | join(', ') }}</td><td class="s">{{ r.before if r.before is not none else '-' }}% &rarr; {{ r.after if r.after is not none else '-' }}%</td>
+<td>{{ r.proofs.pass | default(0) }} pass, {{ r.proofs.fail | default(0) }} fail, {{ r.proofs.warn | default(0) }} warn</td><td>{{ r.scanner }}</td></tr>{% endfor %}
+</table>
+<p style="color:#6a6e73;font-size:12px">SonarQube (Sonar cryptography plugin): <a href="/sonar/">/sonar/</a></p>
+</main></body></html>

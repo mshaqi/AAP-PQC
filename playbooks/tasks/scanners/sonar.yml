@@ -1,0 +1,47 @@
+---
+# Sonar cryptography plugin (CBOMkit-hyperion): crypto API use in application source code.
+# The demo application deployed on the RHEL hosts is copied to the tools host and analyzed by
+# SonarQube; the plugin writes a CycloneDX CBOM (cbom.json) next to the sources.
+- name: Sonar | applies to Linux application hosts only
+  ansible.builtin.set_fact:
+    pqc_sonar_bom: null
+    pqc_sonar_note: "not applicable on {{ pqc_platform }}"
+  when: pqc_platform not in ['rhel', 'fips']
+
+- name: Sonar | analyze the application source
+  when: pqc_platform in ['rhel', 'fips']
+  block:
+    - name: Sonar | archive the application source
+      ansible.builtin.shell: tar czf - -C {{ pqc_demo_app_dir }} . | base64 -w0
+      register: pqc_src_tar
+      changed_when: false
+      become: true
+
+    - name: Sonar | scan with sonar-scanner (project per host)
+      ansible.builtin.shell: |
+        set -e
+        d='{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/sonar'
+        rm -rf "$d"; mkdir -p "$d/src"; chmod 0777 "$d" "$d/src"
+        base64 -d | tar xzf - -C "$d/src"; mkdir -p "$d/src/.bin"
+        chmod -R a+rwX "$d/src"
+        podman run --rm --network host -e SONAR_HOST_URL='{{ pqc_sonar_url }}' -e SONAR_TOKEN="$(cat {{ pqc_store }}/sonar.token)" \
+          -v "$d/src":/usr/src:Z {{ pqc_sonar_scanner_image }} \
+          -Dsonar.projectKey=pqc-{{ inventory_hostname }} -Dsonar.projectName='PQC demo app on {{ inventory_hostname }}' \
+          -Dsonar.sources=. -Dsonar.java.binaries=.bin -Dsonar.scm.disabled=true \
+          -Dsonar.cryptoScanner.cbom=cbom -Dsonar.cryptoScanner.specVersion=1.6 > "$d/scanner.log" 2>&1 || { echo SCAN-FAILED; tail -15 "$d/scanner.log"; exit 0; }
+        f="$(find "$d/src" -maxdepth 2 -name 'cbom*.json' | head -1)"
+        if [ -n "$f" ]; then cat "$f"; else echo NO-CBOM; fi
+      args:
+        stdin: "{{ pqc_src_tar.stdout }}"
+      register: pqc_sonar_run
+      changed_when: false
+      delegate_to: "{{ pqc_tools_host }}"
+      become: true
+
+    - name: Sonar | keep the result
+      ansible.builtin.set_fact:
+        pqc_sonar_bom: >-
+          {{ (pqc_sonar_run.stdout | from_json) if (pqc_sonar_run.stdout | trim).startswith('{') else none }}
+        pqc_sonar_note: >-
+          {{ 'ok' if (pqc_sonar_run.stdout | trim).startswith('{')
+             else (pqc_sonar_run.stdout_lines | first | default('no output')) }}

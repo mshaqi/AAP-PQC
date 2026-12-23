@@ -1,0 +1,78 @@
+---
+# Project (this Git repository) and the lab inventory. Addresses are the fixed private IPs of the
+# CloudFormation template; pqc_public_tools is filled in by aap-pqc-lab.sh.
+
+controller_projects:
+  - name: AAP-PQC
+    description: Post-quantum cryptography demo content (playbooks, CaC, docs)
+    organization: Default
+    scm_type: git
+    scm_url: "{{ pqc_git_url }}"
+    scm_branch: "{{ pqc_git_branch | default('main') }}"
+    scm_clean: true
+    scm_update_on_launch: true
+    scm_update_cache_timeout: 60
+    default_environment: PQC Lab - EE supported (AAP 2.7)
+    wait: true
+    update_project: true
+
+controller_inventories:
+  - name: PQC Lab
+    description: AAP 2.7 PQC lab on AWS (RHEL 10.3, FIPS + PIV green image, Windows Server 2025, F5 BIG-IP)
+    organization: Default
+    variables:
+      pqc_org_name: Agency
+
+controller_hosts:
+  - name: tools-server
+    inventory: PQC Lab
+    description: Tools and report server (RHEL 10.3)
+    variables:
+      ansible_host: 10.50.1.11
+      ansible_user: ec2-user
+      ansible_connection: ssh
+      pqc_public_address: "{{ pqc_public_tools }}"
+  - name: rhel10
+    inventory: PQC Lab
+    description: RHEL 10.3 target and the app server behind the BIG-IP
+    variables:
+      ansible_host: 10.50.1.12
+      ansible_user: ec2-user
+      ansible_connection: ssh
+  - name: fips-piv
+    inventory: PQC Lab
+    description: FIPS + PIV green image (built with Red Hat Image Builder)
+    enabled: "{{ pqc_green_deployed | default(true) | bool }}"
+    variables:
+      ansible_host: 10.50.1.13
+      ansible_user: ec2-user
+      ansible_connection: ssh
+  - name: win2025
+    inventory: PQC Lab
+    description: Windows Server 2025 (IIS / Schannel)
+    variables:
+      ansible_host: 10.50.1.14
+      ansible_connection: winrm
+      ansible_port: 5986
+      ansible_winrm_transport: ntlm
+      ansible_winrm_server_cert_validation: ignore
+      ansible_winrm_read_timeout_sec: 120
+      ansible_winrm_operation_timeout_sec: 100
+      ansible_user: "{{ '{{' }} lookup('ansible.builtin.env', 'PQC_WIN_USER') {{ '}}' }}"
+      ansible_password: "{{ '{{' }} lookup('ansible.builtin.env', 'PQC_WIN_PASSWORD') {{ '}}' }}"
+  - name: bigip
+    inventory: PQC Lab
+    description: F5 BIG-IP VE (pay-as-you-go), TLS 1.3 virtual server in front of rhel10
+    variables:
+      ansible_host: 10.50.1.20
+      # BIG-IP is managed over iControl REST (port 8443) from the execution environment
+      ansible_connection: local
+      ansible_python_interpreter: "{{ '{{' }} ansible_playbook_python {{ '}}' }}"
+
+controller_groups:
+  - {name: tools, inventory: PQC Lab, hosts: [tools-server]}
+  - {name: rhel_targets, inventory: PQC Lab, hosts: [rhel10]}
+  - {name: fips_piv, inventory: PQC Lab, hosts: [fips-piv]}
+  - {name: windows, inventory: PQC Lab, hosts: [win2025]}
+  - {name: bigip, inventory: PQC Lab, hosts: [bigip]}
+  - {name: bigip_backends, inventory: PQC Lab, hosts: [rhel10]}

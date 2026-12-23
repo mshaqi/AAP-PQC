@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+"""tmsh 'save sys config' (fake)."""
+import os, sys
+sys.exit(0 if os.environ.get("FAKE_MACHINE") == "bigip" and sys.argv[1:] == ["sys", "config"] else 1)

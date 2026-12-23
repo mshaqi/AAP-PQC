@@ -1,0 +1,27 @@
+---
+# Traffic through the virtual server and what the app server (rhel10 nginx) negotiated with the BIG-IP.
+# nginx logs $ssl_curve for every request (templates/nginx-pqc-demo.conf.j2, log /var/log/nginx/pqc-tls.log).
+- name: Backend | HTTPS request through the BIG-IP virtual server (tools host, OpenSSL 3.5 client)
+  ansible.builtin.command: >-
+    curl -sk --max-time 15 -o /dev/null -w '%{http_code} %{ssl_verify_result}'
+    https://{{ pqc_address }}:{{ pqc_bigip_vip_port }}/
+  register: pqc_bigip_http
+  changed_when: false
+  failed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+
+- name: Backend | the app server's view of the BIG-IP connection and its crypto policy
+  ansible.builtin.shell: |
+    echo "policy=$(update-crypto-policies --show 2>/dev/null)"
+    echo "line=$(grep -F ' {{ pqc_address }} ' /var/log/nginx/pqc-tls.log 2>/dev/null | tail -1 | cut -c1-300)"
+  register: pqc_bigip_backend_raw
+  changed_when: false
+  failed_when: false
+  become: true
+  delegate_to: "{{ pqc_bigip_backend }}"
+
+- name: Backend | normalize
+  ansible.builtin.set_fact:
+    pqc_bigip_backend_obs: >-
+      {{ pqc_bigip_backend_raw.stdout_lines | default([])
+         | pqc_bigip_backend(pqc_bigip_http.stdout | default(''), pqc_bigip_backend) }}

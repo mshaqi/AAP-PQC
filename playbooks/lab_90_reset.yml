@@ -1,0 +1,16 @@
+---
+# LAB | Reset: back to the "before" state for the next audience (same as Prepare targets).
+#   -e pqc_prepare=rhel|fips|windows|network to reset one platform.
+- name: "RESET | FIPS host: remove the optional hybrid-only subpolicy module"
+  hosts: fips_piv
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Remove the custom module (the before state sets FIPS:NO-PQ again)
+      ansible.builtin.file:
+        path: "/etc/crypto-policies/policies/modules/{{ pqc_fips_hybrid_only_module }}.pmod"
+        state: absent
+      when: pqc_prepare | default('all') in ['all', 'fips']
+
+- name: "RESET | Back to the before state"
+  ansible.builtin.import_playbook: lab_20_prepare_targets.yml

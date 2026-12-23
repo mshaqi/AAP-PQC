@@ -1,0 +1,64 @@
+---
+# Inventory the network platform (phase before|after): BIG-IP objects, client-side TLS from real
+# clients, the server-side hop seen by the app server, management TLS.
+- name: Inventory | BIG-IP facts
+  ansible.builtin.include_tasks: bigip_facts.yml
+
+- name: Inventory | client-side TLS of the virtual server (tools host, OpenSSL 3.5 clients)
+  pqc_tls_probe:
+    host: "{{ pqc_address }}"
+    ports: ["{{ pqc_bigip_vip_port }}"]
+    probes: "{{ pqc_verify_probes_network }}"
+    timeout: "{{ pqc_probe_timeout }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  register: tls
+
+- name: Inventory | management HTTPS (8443) for the report
+  pqc_tls_probe:
+    host: "{{ pqc_address }}"
+    ports: [8443]
+    probes: [{name: default-client}]
+    timeout: "{{ pqc_probe_timeout }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  register: tls_mgmt
+
+- name: Inventory | traffic and the server-side hop
+  ansible.builtin.include_tasks: backend_facts.yml
+
+- name: Inventory | assessment, FIPS panel and CBOM
+  ansible.builtin.set_fact:
+    pqc_meta:
+      host: "{{ inventory_hostname }}"
+      address: "{{ pqc_address }}"
+      phase: "{{ pqc_phase }}"
+      run_id: "{{ pqc_run_key }}"
+      platform: network
+      generated_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+      vip_port: "{{ pqc_bigip_vip_port }}"
+      backend: "{{ pqc_bigip_backend }}"
+      min_version: "{{ pqc_bigip_min_version }}"
+      nist_hybrid_version: "{{ pqc_bigip_nist_hybrid_version }}"
+      tls12_bug_fixed: "{{ pqc_bigip_tls12_bug_fixed }}"
+    pqc_fips: >-
+      {{ {'fips_enabled': '1' if pqc_bigip.fips | bool else '0',
+          'policy': 'FIPS 140 compliance ' ~ ('on' if pqc_bigip.fips | bool else 'off')} | pqc_fips_panel(pqc_fips_cmvp, 'bigip') }}
+
+- name: Inventory | summary and CBOM
+  ansible.builtin.set_fact:
+    pqc_summary: "{{ pqc_bigip | pqc_net_assess(pqc_bigip_backend_obs, tls, pqc_meta, tls_mgmt) | combine({'fips_panel': pqc_fips}) }}"
+    pqc_cbom_doc: "{{ pqc_bigip | pqc_net_cbom(pqc_bigip_backend_obs, tls, pqc_meta, tls_mgmt) | pqc_cbom_fips(pqc_fips) }}"
+
+- name: Inventory | save summary, CBOM and raw observations
+  ansible.builtin.include_tasks: ../common/save.yml
+  loop:
+    - {name: "{{ pqc_phase }}.summary", data: "{{ pqc_summary }}"}
+    - {name: "{{ pqc_phase }}.cbom", data: "{{ pqc_cbom_doc }}"}
+    - {name: "{{ pqc_phase }}.raw", data: "{{ {'bigip': pqc_bigip, 'backend': pqc_bigip_backend_obs, 'tls': tls, 'tls_mgmt': tls_mgmt} }}"}
+  loop_control:
+    loop_var: ev
+    label: "{{ ev.name }}"
+  vars:
+    ev_name: "{{ ev.name }}"
+    ev_data: "{{ ev.data }}"

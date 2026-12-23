@@ -1,0 +1,46 @@
+---
+# Prove PIV enforcement from the outside (the tools host plays the admin workstation with the card).
+- name: PIV verify | login with the token key (PKCS#11, PIN from the askpass helper)
+  ansible.builtin.shell: >-
+    SSH_ASKPASS={{ pqc_pki_dir }}/piv/askpass.sh SSH_ASKPASS_REQUIRE=force DISPLAY=:0
+    timeout 40 ssh -v -I {{ pqc_piv_module }} -o BatchMode=no -o PasswordAuthentication=no
+    -o KbdInteractiveAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+    -o ConnectTimeout=10 {{ pqc_piv_user }}@{{ pqc_address }} 'echo PIV-LOGIN-OK; id -un' < /dev/null
+  register: pqc_piv_login
+  changed_when: false
+  failed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: PIV verify | password login must be refused
+  ansible.builtin.shell: >-
+    timeout 20 ssh -o BatchMode=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10
+    {{ pqc_piv_user }}@{{ pqc_address }} true < /dev/null
+  register: pqc_piv_pw
+  changed_when: false
+  failed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+
+- name: PIV verify | local-login policy
+  ansible.builtin.command: authselect current
+  register: pqc_piv_as
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: PIV verify | result
+  ansible.builtin.set_fact:
+    pqc_piv:
+      token_login_ok: "{{ 'PIV-LOGIN-OK' in pqc_piv_login.stdout }}"
+      token_login_detail: >-
+        {{ ('logged in as ' ~ (pqc_piv_login.stdout_lines | last | default('?')) ~ ', kex '
+            ~ (pqc_piv_login.stderr | regex_search('kex: algorithm: (\S+)', '\1') | default(['?'], true) | first))
+           if 'PIV-LOGIN-OK' in pqc_piv_login.stdout else (pqc_piv_login.stderr_lines | default([]) | select('search', 'denied|error|PIN|PKCS') | list | last | default('failed')) }}
+      password_refused: "{{ pqc_piv_pw.rc != 0 and ('password' not in (pqc_piv_pw.stderr | regex_search('Permission denied \\(([^)]*)\\)', '\\1') | default([''], true) | first)) }}"
+      password_detail: "{{ pqc_piv_pw.stderr_lines | default([]) | select('search', 'Permission denied') | first | default('rc=' ~ pqc_piv_pw.rc) }}"
+      smartcard_required: "{{ 'with-smartcard-required' in pqc_piv_as.stdout }}"
+      authselect: "{{ pqc_piv_as.stdout_lines | default([]) | join(' ') | trim }}"
+      evidence:
+        - "ssh -I {{ pqc_piv_module }} {{ pqc_piv_user }}@{{ pqc_address }}"
+        - "{{ pqc_piv_login.stderr_lines | default([]) | select('search', 'kex: algorithm|Authenticated|Offering public key') | list | join(' | ') | truncate(300) }}"

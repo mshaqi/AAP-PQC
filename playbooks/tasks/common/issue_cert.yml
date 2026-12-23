@@ -1,0 +1,72 @@
+---
+# Issue a server certificate: the key and CSR are made on the target (the private key never
+# leaves it), the CA on the tools host signs, the certificate goes back to the target.
+#   vars: cert_name (rsa|mldsa|ecdsa), cert_ca (legacy-ca|pqc-ca|fips-ca), cert_keygen, cert_ext
+- name: "Cert {{ cert_name }} | private key on {{ inventory_hostname }}"
+  ansible.builtin.command:
+    cmd: openssl genpkey {{ cert_keygen }} -out {{ pqc_key_dir }}/{{ inventory_hostname }}-{{ cert_name }}.key
+    creates: "{{ pqc_key_dir }}/{{ inventory_hostname }}-{{ cert_name }}.key"
+  become: true
+
+- name: "Cert {{ cert_name }} | protect the key"
+  ansible.builtin.file:
+    path: "{{ pqc_key_dir }}/{{ inventory_hostname }}-{{ cert_name }}.key"
+    mode: "0600"
+  become: true
+
+- name: "Cert {{ cert_name }} | certificate request"
+  ansible.builtin.command:
+    cmd: >-
+      openssl req -new -key {{ pqc_key_dir }}/{{ inventory_hostname }}-{{ cert_name }}.key
+      -subj "/O={{ pqc_org_name }}/CN={{ inventory_hostname }}"
+      -out {{ pqc_cert_dir }}/{{ inventory_hostname }}-{{ cert_name }}.csr
+    creates: "{{ pqc_cert_dir }}/{{ inventory_hostname }}-{{ cert_name }}.csr"
+  become: true
+
+- name: "Cert {{ cert_name }} | read the request"
+  ansible.builtin.slurp:
+    src: "{{ pqc_cert_dir }}/{{ inventory_hostname }}-{{ cert_name }}.csr"
+  register: pqc_csr
+  become: true
+
+- name: "Cert {{ cert_name }} | request and extensions to the CA"
+  ansible.builtin.copy:
+    dest: "{{ pqc_pki_dir }}/issued/{{ inventory_hostname }}-{{ cert_name }}.{{ item.ext }}"
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - {ext: csr, content: "{{ pqc_csr.content | b64decode }}"}
+    - {ext: cnf, content: "{{ lookup('ansible.builtin.template', 'server-ext.cnf.j2') }}"}
+  loop_control:
+    label: "{{ item.ext }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: "Cert {{ cert_name }} | {{ cert_ca }} signs"
+  ansible.builtin.command:
+    cmd: >-
+      openssl x509 -req -days {{ pqc_leaf_days }} {{ '-sha256' if cert_ca == 'legacy-ca' else ('-sha384' if cert_ca == 'fips-ca' else '') }}
+      -in {{ pqc_pki_dir }}/issued/{{ inventory_hostname }}-{{ cert_name }}.csr
+      -CA {{ pqc_pki_dir }}/{{ cert_ca }}/ca.crt -CAkey {{ pqc_pki_dir }}/{{ cert_ca }}/ca.key
+      -CAcreateserial -CAserial {{ pqc_pki_dir }}/{{ cert_ca }}/ca.srl
+      -extfile {{ pqc_pki_dir }}/issued/{{ inventory_hostname }}-{{ cert_name }}.cnf -extensions {{ cert_ext }}
+      -out {{ pqc_pki_dir }}/issued/{{ inventory_hostname }}-{{ cert_name }}.crt
+  changed_when: true
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: "Cert {{ cert_name }} | read the certificate"
+  ansible.builtin.slurp:
+    src: "{{ pqc_pki_dir }}/issued/{{ inventory_hostname }}-{{ cert_name }}.crt"
+  register: pqc_crt
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: "Cert {{ cert_name }} | install it"
+  ansible.builtin.copy:
+    dest: "{{ pqc_cert_dir }}/{{ inventory_hostname }}-{{ cert_name }}.crt"
+    content: "{{ pqc_crt.content | b64decode }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true

@@ -1,0 +1,15 @@
+# Never commit lab secrets or local state
+casc/secrets.yml
+*.pem
+*.key
+!playbooks/files/**/*.pem
+.aap-pqc-lab/
+aws/.state/
+# Setup files you upload to CloudShell
+ansible-automation-platform-containerized-setup-*.tar.gz
+manifest*.zip
+# Python / test output
+__pycache__/
+*.pyc
+tests/out/
+.ansible/

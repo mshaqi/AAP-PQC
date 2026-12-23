@@ -1,0 +1,43 @@
+---
+# Lab certificate authorities on the tools host (run_once):
+#   legacy-ca  RSA-2048       "what most agencies run today"
+#   pqc-ca     ML-DSA-87      post-quantum root (OpenSSL 3.5)
+#   fips-ca    ECDSA P-384    FIPS-approved CA for the FIPS + PIV green image
+- name: PKI | folders
+  ansible.builtin.file:
+    path: "{{ pqc_pki_dir }}/{{ item }}"
+    state: directory
+    mode: "0700"
+  loop: [legacy-ca, pqc-ca, fips-ca, issued, evidence, piv]
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true
+
+- name: PKI | create the CAs
+  ansible.builtin.command:
+    cmd: >-
+      openssl req -x509 -newkey {{ item.alg }} -nodes -days 3650 {{ item.digest }}
+      -subj "/O={{ pqc_org_name }}/CN={{ pqc_org_name }} {{ item.cn }}"
+      -addext "basicConstraints=critical,CA:TRUE"
+      -addext "keyUsage=critical,keyCertSign,cRLSign"
+      -keyout {{ pqc_pki_dir }}/{{ item.dir }}/ca.key
+      -out {{ pqc_pki_dir }}/{{ item.dir }}/ca.crt
+    creates: "{{ pqc_pki_dir }}/{{ item.dir }}/ca.crt"
+  loop:
+    - {dir: legacy-ca, alg: "rsa:2048", digest: "-sha256", cn: "Legacy Issuing CA"}
+    - {dir: pqc-ca, alg: "{{ pqc_ca_algorithm }}", digest: "", cn: "Post-Quantum Root CA"}
+    - {dir: fips-ca, alg: "ec -pkeyopt ec_paramgen_curve:P-384", digest: "-sha384", cn: "FIPS Issuing CA"}
+  loop_control:
+    label: "{{ item.dir }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true
+
+- name: PKI | trust bundle for the verification clients
+  ansible.builtin.shell: >-
+    cat {{ pqc_pki_dir }}/pqc-ca/ca.crt {{ pqc_pki_dir }}/legacy-ca/ca.crt {{ pqc_pki_dir }}/fips-ca/ca.crt
+    > {{ pqc_pki_dir }}/trust-bundle.pem && chmod 0644 {{ pqc_pki_dir }}/trust-bundle.pem
+  changed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true

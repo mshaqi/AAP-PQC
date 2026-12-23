@@ -1,0 +1,25 @@
+---
+# PQC | 2 DISCOVER: agentless inventory of deployed cryptography, CycloneDX 1.6 CBOM with FIPS 140-3 data.
+- name: "DISCOVER | {{ pqc_platform | default('rhel') }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  gather_facts: false
+  vars_files: [vars/fips_cmvp.yml]
+  vars:
+    pqc_phase: before
+    pqc_probe_set: "{{ pqc_discovery_probes }}"
+  tasks:
+    - name: Evidence folders
+      ansible.builtin.include_tasks: tasks/common/run_dirs.yml
+
+    - name: Inventory
+      ansible.builtin.include_tasks: "tasks/{{ 'rhel' if pqc_platform in ['rhel', 'fips'] else pqc_platform }}/inventory.yml"
+
+- name: "DISCOVER | what we found"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Findings
+      ansible.builtin.debug:
+        msg: >-
+          {{ groups['all'] | map('extract', hostvars) | selectattr('pqc_summary', 'defined')
+             | map(attribute='pqc_summary') | list | pqc_console('PQC DISCOVERY | ' ~ (pqc_platform | default('rhel'))) }}

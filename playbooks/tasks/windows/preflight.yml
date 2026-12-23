@@ -1,0 +1,39 @@
+---
+# PREFLIGHT for Windows Server 2025.
+- name: Preflight | WinRM connection
+  ansible.windows.win_ping:
+
+- name: Preflight | OS build, Schannel and IIS
+  ansible.windows.win_powershell:
+    script: |
+      $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+      $Ansible.Changed = $false
+      $Ansible.Result = [ordered]@{
+        caption = (Get-CimInstance Win32_OperatingSystem).Caption; build = [int]$cv.CurrentBuild; ubr = [int]$cv.UBR
+        curves = @(try { Get-TlsEccCurve } catch { @() }); iis = [bool](Get-Service W3SVC -ErrorAction SilentlyContinue)
+        tlscmd = [bool](Get-Command Enable-TlsEccCurve -ErrorAction SilentlyContinue) }
+  register: pqc_wpf
+
+- name: Preflight | results for this host
+  ansible.builtin.set_fact:
+    pqc_preflight:
+      - host: "{{ inventory_hostname }}"
+        check: "Windows Server 2025 (build 26100)"
+        status: "{{ 'PASS' if pqc_wpf.result.build | int == 26100 else 'FAIL' }}"
+        detail: "{{ pqc_wpf.result.caption }} {{ pqc_wpf.result.build }}.{{ pqc_wpf.result.ubr }}"
+        fix: "Use the Windows_Server-2025-English-Full-Base AMI."
+      - host: "{{ inventory_hostname }}"
+        check: "Cumulative update with hybrid ML-KEM in Schannel (KB5099536, July 2026, or later)"
+        status: "{{ 'PASS' if pqc_wpf.result.ubr | int >= pqc_windows_min_ubr | int else 'FAIL' }}"
+        detail: "UBR {{ pqc_wpf.result.ubr }} (need {{ pqc_windows_min_ubr }}+)"
+        fix: "Install the latest cumulative update and reboot (or use a newer AWS Windows AMI)."
+      - host: "{{ inventory_hostname }}"
+        check: "Schannel PowerShell cmdlets available (Enable-TlsEccCurve)"
+        status: "{{ 'PASS' if pqc_wpf.result.tlscmd | bool else 'FAIL' }}"
+        detail: "current group order: {{ pqc_wpf.result.curves | join(', ') | default('default', true) }}"
+        fix: "The TLS PowerShell module ships with Windows Server."
+      - host: "{{ inventory_hostname }}"
+        check: "IIS demo site is installed"
+        status: "{{ 'PASS' if pqc_wpf.result.iis | bool else 'WARN' }}"
+        detail: "W3SVC {{ 'present' if pqc_wpf.result.iis | bool else 'missing' }}"
+        fix: "Run 'PQC | Lab | 2 Prepare targets'."

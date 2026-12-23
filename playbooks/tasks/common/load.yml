@@ -1,0 +1,16 @@
+---
+# Load one evidence document for this host: this run first, else the latest one.
+#   vars: ev_name. Result: pqc_ev[ev_name] (null when nothing was saved yet)
+- name: "Evidence | load {{ ev_name }}"
+  ansible.builtin.shell: >-
+    cat '{{ pqc_run_dir }}/{{ inventory_hostname }}/{{ ev_name }}.json' 2>/dev/null
+    || cat '{{ pqc_latest_dir }}/{{ pqc_platform }}/{{ inventory_hostname }}/{{ ev_name }}.json' 2>/dev/null
+    || echo null
+  register: pqc_ev_raw
+  changed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: "Evidence | keep {{ ev_name }}"
+  ansible.builtin.set_fact:
+    pqc_ev: "{{ pqc_ev | default({}) | combine({ev_name: (pqc_ev_raw.stdout | from_json)}) }}"

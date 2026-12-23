@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Fake scp: copies local files to $SIM/hosts/<machine>/<user>/<path>."""
+import os, shutil, sys
+SIM = os.environ["SIM"]
+args = sys.argv[1:]
+open(os.path.join(SIM, "ssh.log"), "a").write("scp " + " ".join(args) + "\n")
+files, i = [], 0
+while i < len(args):
+    if args[i] in ("-F", "-o", "-P", "-i"): i += 2; continue
+    if args[i].startswith("-"): i += 1; continue
+    files.append(args[i]); i += 1
+dest = files.pop()
+alias, path = dest.split(":", 1)
+ALIAS = {"pqc-aap": ("aap", "aap"), "pqc-aap-ec2": ("aap", "ec2-user")}
+machine, user = ALIAS[alias]
+target = os.path.join(SIM, "hosts", machine, user, path)
+for f in files:
+    if not os.path.exists(f): sys.stderr.write("scp: %s: No such file or directory\n" % f); sys.exit(1)
+    if target.endswith("/"):
+        os.makedirs(target, exist_ok=True); shutil.copy(f, os.path.join(target, os.path.basename(f)))
+    else:
+        os.makedirs(os.path.dirname(target), exist_ok=True); shutil.copy(f, target)

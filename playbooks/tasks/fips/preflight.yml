@@ -1,0 +1,45 @@
+---
+# PREFLIGHT for the FIPS + PIV green image: the RHEL checks plus FIPS and PIV prerequisites.
+- name: Preflight | RHEL checks
+  ansible.builtin.include_tasks: ../rhel/preflight.yml
+
+- name: Preflight | FIPS and PIV facts
+  ansible.builtin.shell: |
+    echo "providers=$(openssl list -providers 2>/dev/null | tr '\n' ' ')"
+    echo "authselect=$(authselect current 2>/dev/null | tr '\n' ' ')"
+    echo "pkcs11=$(rpm -q opensc p11-kit >/dev/null 2>&1 && echo yes || echo no)"
+  register: pqc_pf_fips
+  changed_when: false
+  become: true
+
+- name: Preflight | what the AAP execution environment's SSH client can negotiate
+  ansible.builtin.command: ssh -Q kex
+  register: pqc_ee_kex
+  changed_when: false
+  delegate_to: localhost
+  become: false
+
+- name: Preflight | FIPS + PIV results
+  ansible.builtin.set_fact:
+    pqc_preflight: >-
+      {{ pqc_preflight + [
+        {'host': inventory_hostname, 'check': 'Kernel is in FIPS mode (image built with FIPS enabled)',
+         'status': 'PASS' if pqc_pf_kv.fips | default('0') == '1' else 'FAIL',
+         'detail': 'fips_enabled=' ~ (pqc_pf_kv.fips | default('0')),
+         'fix': 'RHEL 10 cannot switch to FIPS after install: rebuild the green image with FIPS enabled (docs/GREEN-IMAGE.md).'},
+        {'host': inventory_hostname, 'check': 'Crypto policy is FIPS[:...]',
+         'status': 'PASS' if (pqc_pf_kv.policy | default('')).split(':')[0] == 'FIPS' else 'FAIL',
+         'detail': pqc_pf_kv.policy | default('?'), 'fix': 'update-crypto-policies --set FIPS'},
+        {'host': inventory_hostname, 'check': 'OpenSSL FIPS provider is active',
+         'status': 'PASS' if (pqc_pf_fips.stdout | regex_search('fips')) else 'FAIL',
+         'detail': (pqc_pf_fips.stdout_lines | select('match', '^providers=') | first | default('') | truncate(140)),
+         'fix': 'FIPS mode must be enabled at install time.'},
+        {'host': inventory_hostname, 'check': 'PKCS#11 smart-card stack installed (opensc, p11-kit)',
+         'status': 'PASS' if (pqc_pf_fips.stdout | regex_search('pkcs11=yes')) else 'WARN',
+         'detail': (pqc_pf_fips.stdout_lines | select('match', '^authselect=') | first | default('')),
+         'fix': 'Add opensc and p11-kit to the Image Builder blueprint (the prepare job also installs them).'},
+        {'host': inventory_hostname, 'check': 'AAP execution environment can negotiate a FIPS hybrid (mlkem*nistp*)',
+         'status': 'PASS' if ('mlkem768nistp256-sha256' in pqc_ee_kex.stdout_lines) else 'INFO',
+         'detail': 'EE ssh -Q kex: ' ~ ((pqc_ee_kex.stdout_lines | select('search', 'mlkem') | list | join(', ')) or 'no ML-KEM methods'),
+         'fix': 'Hybrid-only enforcement on this host is refused until the EE supports mlkem768nistp256-sha256.'}
+      ] }}

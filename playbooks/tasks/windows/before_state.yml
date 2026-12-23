@@ -1,0 +1,24 @@
+---
+# Windows "before" state: IIS on 443 with an RSA-2048 certificate, hybrid ML-KEM groups switched off.
+- name: Before | IIS web server
+  ansible.windows.win_feature:
+    name: [Web-Server, Web-Mgmt-Tools]
+    state: present
+  register: pqc_iis
+
+- name: Before | reboot if IIS needs it
+  ansible.windows.win_reboot:
+  when: pqc_iis.reboot_required | default(false)
+
+- name: Before | RSA certificate, HTTPS binding, firewall, hybrid groups off
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', 'windows/pqc_win_before.ps1') }}"
+    parameters:
+      DnsName: "{{ inventory_hostname }}.pqc.lab"
+      IpAddress: "{{ pqc_address }}"
+      OrgName: "{{ pqc_org_name }}"
+
+- name: Before | wait for HTTPS
+  ansible.windows.win_wait_for:
+    port: "{{ pqc_windows_tls_port }}"
+    timeout: 120

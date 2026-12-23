@@ -1,0 +1,24 @@
+---
+# Save one evidence document for this host into the run folder and the "latest" folder.
+#   vars: ev_name (e.g. before.summary), ev_data (any JSON-able value)
+- name: "Evidence | folder for {{ inventory_hostname }}"
+  ansible.builtin.file:
+    path: "{{ item }}/{{ inventory_hostname }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ pqc_run_dir }}"
+    - "{{ pqc_latest_dir }}/{{ pqc_platform }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: "Evidence | save {{ ev_name }}"
+  ansible.builtin.copy:
+    dest: "{{ item }}/{{ inventory_hostname }}/{{ ev_name }}.json"
+    content: "{{ ev_data | to_nice_json(indent=2) }}\n"
+    mode: "0644"
+  loop:
+    - "{{ pqc_run_dir }}"
+    - "{{ pqc_latest_dir }}/{{ pqc_platform }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true

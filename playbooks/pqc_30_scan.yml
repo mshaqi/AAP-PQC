@@ -1,0 +1,53 @@
+---
+# PQC | 3 SCAN: AAP-native active scan plus the selected external scanners.
+#   survey pqc_scanner: native | cbomkit | sonar | all
+- name: "SCAN | {{ pqc_platform | default('rhel') }} with {{ pqc_scanner | default('native') }}"
+  hosts: "{{ {'rhel': 'rhel_targets', 'fips': 'fips_piv', 'windows': 'windows', 'network': 'bigip'}[pqc_platform | default('rhel')] }}"
+  gather_facts: false
+  tasks:
+    - name: Evidence folders
+      ansible.builtin.include_tasks: tasks/common/run_dirs.yml
+
+    - name: AAP-native scan
+      ansible.builtin.include_tasks: tasks/scanners/native.yml
+
+    - name: CBOMkit-theia
+      ansible.builtin.include_tasks: tasks/scanners/cbomkit.yml
+      when: pqc_scanner in ['cbomkit', 'all']
+
+    - name: Sonar cryptography
+      ansible.builtin.include_tasks: tasks/scanners/sonar.yml
+      when: pqc_scanner in ['sonar', 'all']
+
+    - name: Scan summary
+      ansible.builtin.set_fact:
+        pqc_scan_summary:
+          host: "{{ inventory_hostname }}"
+          scanner: "{{ pqc_scanner }}"
+          native_tls_profiles: "{{ pqc_native_scan.tls | map(attribute='probes') | flatten | selectattr('handshake') | map(attribute='name') | list }}"
+          native_groups: "{{ pqc_native_scan.tls | map(attribute='probes') | flatten | selectattr('handshake') | map(attribute='group') | unique | list }}"
+          cbomkit: "{{ (pqc_cbomkit_bom | pqc_external_stats('cbomkit-theia')) if pqc_cbomkit_bom is defined else none }}"
+          cbomkit_note: "{{ pqc_cbomkit_note | default('not selected') }}"
+          sonar: "{{ (pqc_sonar_bom | pqc_external_stats('sonar-cryptography')) if (pqc_sonar_bom | default(none)) else none }}"
+          sonar_note: "{{ pqc_sonar_note | default('not selected') }}"
+
+    - name: Save native scan, external CBOMs and the summary
+      ansible.builtin.include_tasks: tasks/common/save.yml
+      loop: >-
+        {{ [{'name': 'scan.native', 'data': pqc_native_scan}, {'name': 'scan.summary', 'data': pqc_scan_summary}]
+           + ([{'name': 'scan.cbomkit.cbom', 'data': pqc_cbomkit_bom}] if pqc_cbomkit_bom is defined else [])
+           + ([{'name': 'scan.sonar.cbom', 'data': pqc_sonar_bom}] if (pqc_sonar_bom | default(none)) else []) }}
+      loop_control:
+        loop_var: ev
+        label: "{{ ev.name }}"
+      vars:
+        ev_name: "{{ ev.name }}"
+        ev_data: "{{ ev.data }}"
+
+    - name: What the scanners found
+      ansible.builtin.debug:
+        msg:
+          - "{{ inventory_hostname }}: TLS profiles that connected: {{ pqc_scan_summary.native_tls_profiles | join(', ') or 'none' }}"
+          - "negotiated groups: {{ pqc_scan_summary.native_groups | join(', ') or 'none' }}"
+          - "CBOMkit-theia: {{ (pqc_scan_summary.cbomkit.components | default('-')) ~ ' components ' ~ (pqc_scan_summary.cbomkit.by_type | default({}) | to_json) if pqc_scan_summary.cbomkit else pqc_scan_summary.cbomkit_note }}"
+          - "Sonar cryptography: {{ (pqc_scan_summary.sonar.components | default('-')) ~ ' components ' ~ (pqc_scan_summary.sonar.by_type | default({}) | to_json) if pqc_scan_summary.sonar else pqc_scan_summary.sonar_note }}"

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Fake curl inside the lab VPC (run on the AAP host): gateway, controller API, WinRM, BIG-IP iControl REST.
+Supports --config - (options on stdin, as aap-pqc-lab.sh sends credentials)."""
+import json, os, re, sys, urllib.parse
+SIM = os.environ["SIM"]
+args = sys.argv[1:]
+if "--config" in args and args[args.index("--config") + 1] == "-":
+    for line in sys.stdin.read().splitlines():
+        m = re.match(r'\s*([\w-]+)\s*=\s*"(.*)"\s*$', line)
+        if m:
+            k, v = m.group(1), m.group(2).replace('\\"', '"')
+            args += {"user": ["-u", v], "request": ["-X", v], "header": ["-H", v], "data": ["-d", v],
+                     "output": ["-o", v], "write-out": ["-w", v]}.get(k, [])
+url = next((a for a in args if a.startswith("http")), "")
+RF = os.path.join(SIM, "remote.json")
+remote = json.load(open(RF)) if os.path.exists(RF) else {}
+st = json.load(open(os.path.join(SIM, "aws.json")))
+up = lambda role: any(v["role"] == role and v["state"] == "running" for v in st["instances"].values())
+hdr = " ".join(args)
+code, body = "200", ""
+if url.endswith("/api/gateway/v1/ping/"):
+    code = "200" if remote.get("installed") else "000"
+elif ":5986/wsman" in url:
+    code = "405" if up("win") else "000"
+elif url == "https://10.50.1.20:8443/":
+    code = "401" if up("bigip") else "000"
+elif url.startswith("https://10.50.1.20:8443/mgmt/tm/"):
+    if not up("bigip"):
+        code = "000"
+    else:
+        cred = args[args.index("-u") + 1] if "-u" in args else ""
+        pw = cred.split(":", 1)[1] if ":" in cred else ""
+        iids = [k for k, v in st["instances"].items() if v["role"] == "bigip" and v["state"] == "running"]
+        first_boot = pw in iids and not remote.get("bigip_password") and not os.environ.get("FAKE_BIGIP_NO_IID")
+        path = url.split("/mgmt/tm/", 1)[1]
+        method = args[args.index("-X") + 1] if "-X" in args else ("POST" if "-d" in args else "GET")
+        if not pw or not (pw == remote.get("bigip_password") or first_boot):
+            code, body = "401", {"code": 401, "message": "Authentication failed.", "errorStack": []}
+        elif path == "auth/user/admin" and method == "PATCH":
+            remote["bigip_password"] = json.loads(args[args.index("-d") + 1])["password"]
+            remote["bigip_password_via"] = "rest"
+            json.dump(remote, open(RF, "w"))
+            body = {"kind": "tm:auth:user:userstate", "name": "admin"}
+        elif path == "sys/version":
+            body = {"entries": {"https://localhost/mgmt/tm/sys/version/0": {"nestedStats": {"entries": {
+                "Build": {"description": "0.0.12"}, "Product": {"description": "BIG-IP"}, "Version": {"description": "21.1.0"}}}}}}
+        elif path == "sys/ready":
+            body = {"entries": {"https://localhost/mgmt/tm/sys/ready/0": {"nestedStats": {"entries": {
+                "configReady": {"description": "yes"}, "licenseReady": {"description": "yes"}, "provisionReady": {"description": "yes"}}}}}}
+        elif path in ("sys/global-settings", "sys/config"):
+            body = {"kind": "ok"}
+        else:
+            code, body = "404", {"code": 404, "message": "not found"}
+elif "/api/controller/v2/" in url:
+    path = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(path.query)
+    p = path.path.split("/api/controller/v2")[1]
+    if p == "/workflow_job_templates/" and "name__startswith" in qs: body = {"count": remote.get("wf", 0)}
+    elif p == "/job_templates/" and "name__startswith" in qs: body = {"count": remote.get("jt", 0)}
+    elif p == "/workflow_jobs/" and qs.get("name") == ["PQC | Lab | Bootstrap"]:
+        body = {"results": [{"status": remote.get("bootstrap")}]} if remote.get("bootstrap") else {"results": []}
+    elif p == "/jobs/" and qs.get("name") == ["PQC | Lab | 0 Reachability"]:
+        body = {"results": [{"status": "successful", "finished": "2026-12-22T16:00:00Z"}]} if remote.get("bootstrap") else {"results": [{}]}
+    elif p == "/workflow_job_templates/" and "name" in qs:
+        body = {"results": [{"id": 7}]} if qs["name"][0].startswith("PQC | E2E") or qs["name"][0] == "PQC | Lab | Bootstrap" else {"results": []}
+    elif p == "/job_templates/" and "name" in qs:
+        body = {"results": [{"id": 9}]} if qs["name"][0].startswith("PQC |") else {"results": []}
+    elif re.match(r"^/(workflow_job_templates|job_templates)/\d+/launch/$", p):
+        launched = remote.setdefault("launched", [])
+        launched.append({"path": p, "data": args[args.index("--data") + 1] if "--data" in args else None})
+        json.dump(remote, open(RF, "w"))
+        body = {"id": 101}
+    elif re.match(r"^/(workflow_jobs|jobs)/101/$", p): body = {"status": "successful"}
+    elif p == "/workflow_jobs/101/workflow_nodes/":
+        body = {"results": [{"summary_fields": {"job": {"status": "successful", "name": "PQC | RHEL | %d x" % i}}} for i in range(1, 7)]}
+    else: body = {"detail": "Not found."}; code = "404"
+    if not ("-u" in args and "admin:" in args[args.index("-u") + 1]): code, body = "401", {"detail": "auth"}
+if "-w" in args: print(code, end="")
+elif body != "": print(json.dumps(body, separators=(",", ":")))
+fail = any(a.startswith("-") and not a.startswith("--") and "f" in a for a in args) or "--fail-with-body" in args
+sys.exit(22 if (fail and not code.startswith("2")) else 0)

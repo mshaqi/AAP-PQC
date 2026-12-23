@@ -1,0 +1,44 @@
+---
+# REMEDIATE Windows Server 2025: hybrid ML-KEM groups first in Schannel, restart IIS, prove it.
+- name: Remediate | Schannel groups (X25519_MLKEM768, SecP256r1_MLKEM768, SecP384r1_MLKEM1024 first)
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', 'windows/pqc_win_remediate.ps1') }}"
+    parameters:
+      Groups: "{{ pqc_windows_groups_enable }}"
+      CheckOnly: "{{ pqc_remediation_mode != 'apply' }}"
+  register: pqc_win_fix
+
+- name: Remediate | does IIS now negotiate hybrid ML-KEM?
+  pqc_tls_probe:
+    host: "{{ pqc_address }}"
+    ports: ["{{ pqc_windows_tls_port }}"]
+    probes: [{name: pq-client, groups: "{{ pqc_groups_hybrid }}"}]
+    timeout: "{{ pqc_probe_timeout }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  register: pqc_win_probe
+  when: pqc_remediation_mode == 'apply'
+
+- name: Remediate | group IIS negotiated
+  ansible.builtin.set_fact:
+    pqc_win_group: >-
+      {{ ((pqc_win_probe.endpoints | default([]) | first | default({})).probes | default([]) | first | default({})).group | default('') }}
+  when: pqc_remediation_mode == 'apply'
+
+- name: Remediate | reboot once when Schannel did not pick up the new group order
+  ansible.windows.win_reboot:
+    reboot_timeout: 900
+  when:
+    - pqc_remediation_mode == 'apply'
+    - pqc_win_group not in ['X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024']
+
+- name: Remediate | save the plan
+  ansible.builtin.include_tasks: ../common/save.yml
+  vars:
+    ev_name: remediate
+    ev_data:
+      host: "{{ inventory_hostname }}"
+      mode: "{{ pqc_remediation_mode }}"
+      schannel_before: "{{ pqc_win_fix.result.before | default([]) }}"
+      schannel_after: "{{ pqc_win_fix.result.after | default([]) }}"
+      changed: "{{ pqc_win_fix.changed | default(false) }}"

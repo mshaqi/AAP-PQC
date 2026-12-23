@@ -1,0 +1,42 @@
+---
+# Integration test (run by tests/test_integration.py on one machine with OpenSSL 3.5):
+# the lab PKI and certificate issuance task files, exactly as the jobs run them.
+- name: TEST | lab CAs and server certificates
+  hosts: rhel_targets:fips_piv:windows
+  gather_facts: true
+  tasks:
+    - name: Folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: ["{{ pqc_cert_dir }}", "{{ pqc_key_dir }}"]
+
+    - name: Lab CAs (legacy RSA, ML-DSA-87, ECDSA P-384)
+      ansible.builtin.include_tasks: tasks/common/pki.yml
+
+    - name: Classical RSA identity from the legacy CA
+      ansible.builtin.include_tasks: tasks/common/issue_cert.yml
+      vars:
+        cert_name: rsa
+        cert_ca: legacy-ca
+        cert_keygen: "-algorithm RSA -pkeyopt rsa_keygen_bits:2048"
+        cert_ext: v3_server_rsa
+
+    - name: ML-DSA identity from the post-quantum CA (RHEL)
+      ansible.builtin.include_tasks: tasks/common/issue_cert.yml
+      vars:
+        cert_name: mldsa
+        cert_ca: pqc-ca
+        cert_keygen: "-algorithm {{ pqc_leaf_algorithm }}"
+        cert_ext: v3_server_pq
+      when: inventory_hostname in groups['rhel_targets']
+
+    - name: ECDSA P-384 identity from the FIPS CA (FIPS host)
+      ansible.builtin.include_tasks: tasks/common/issue_cert.yml
+      vars:
+        cert_name: ecdsa
+        cert_ca: fips-ca
+        cert_keygen: "-algorithm EC -pkeyopt ec_paramgen_curve:P-384"
+        cert_ext: v3_server_pq
+      when: inventory_hostname in groups['fips_piv']

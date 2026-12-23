@@ -1,0 +1,13 @@
+---
+- name: BIG-IP | save the running configuration
+  ansible.builtin.uri:
+    url: "{{ pqc_bigip_api }}/sys/config"
+    method: POST
+    url_username: "{{ pqc_bigip_user }}"
+    url_password: "{{ pqc_bigip_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body: {command: save}
+    timeout: 120
+  changed_when: true

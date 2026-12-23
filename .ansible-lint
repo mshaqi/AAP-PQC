@@ -1,0 +1,17 @@
+---
+profile: production
+exclude_paths:
+  - .git/
+  - casc/secrets.yml
+  - tools/
+  - tests/
+  - aws/
+mock_modules: []
+skip_list:
+  - var-naming[no-role-prefix]   # playbook-level variables, not a role
+  - name[template]               # task names carry the host/certificate they act on, on purpose
+  - risky-shell-pipe             # pipelines end in grep -q/head/tr under set -e; pipefail would turn SIGPIPE into failures
+  - command-instead-of-module    # tar|base64 streams, rpm -q and systemctl chains are deliberate
+  - command-instead-of-shell     # the restart line is templated with && chains
+  - no-handler                   # restarts are inline so the next task sees the new state
+offline: true

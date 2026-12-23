@@ -1,0 +1,50 @@
+---
+# LAB | Prepare targets: put every platform into the demo's "before" state.
+#   RHEL 10.3        nginx with an RSA-2048 certificate, crypto policy DEFAULT:NO-PQ
+#   FIPS + PIV       same service, policy FIPS:NO-PQ, virtual PIV card + PIV-enforced admin user
+#   Windows 2025     IIS on 443 with RSA-2048, Schannel hybrid ML-KEM groups off
+#   F5 BIG-IP        TLS 1.3 virtual server in front of rhel10, classical key exchange only
+# Survey/extra var pqc_prepare: all (default) | rhel | fips | windows | network
+- name: "PREPARE | Lab CAs on the tools host"
+  hosts: tools
+  gather_facts: false
+  tasks:
+    - name: Lab certificate authorities
+      ansible.builtin.include_tasks: tasks/common/pki.yml
+
+- name: "PREPARE | RHEL targets"
+  hosts: rhel_targets
+  gather_facts: false
+  tasks:
+    - name: Before state
+      ansible.builtin.include_tasks: tasks/rhel/before_state.yml
+      when: pqc_prepare | default('all') in ['all', 'rhel']
+
+- name: "PREPARE | FIPS + PIV green image"
+  hosts: fips_piv
+  gather_facts: false
+  tasks:
+    - name: FIPS + PIV setup
+      when: pqc_prepare | default('all') in ['all', 'fips']
+      block:
+        - name: Before state (FIPS:NO-PQ, RSA identity)
+          ansible.builtin.include_tasks: tasks/rhel/before_state.yml
+
+        - name: Virtual PIV card and PIV enforcement
+          ansible.builtin.include_tasks: tasks/fips/piv_setup.yml
+
+- name: "PREPARE | Windows Server 2025"
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Before state
+      ansible.builtin.include_tasks: tasks/windows/before_state.yml
+      when: pqc_prepare | default('all') in ['all', 'windows']
+
+- name: "PREPARE | F5 BIG-IP virtual server in front of rhel10"
+  hosts: bigip
+  gather_facts: false
+  tasks:
+    - name: Before state
+      ansible.builtin.include_tasks: tasks/network/before_state.yml
+      when: pqc_prepare | default('all') in ['all', 'network']

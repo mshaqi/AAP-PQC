@@ -1,0 +1,30 @@
+---
+# Read BIG-IP version, readiness and the demo's TLS objects over iControl REST, then normalize to pqc_bigip.
+- name: BIG-IP | read
+  ansible.builtin.uri:
+    url: "{{ pqc_bigip_api }}/{{ item.path }}"
+    url_username: "{{ pqc_bigip_user }}"
+    url_password: "{{ pqc_bigip_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    status_code: [200, 404]
+    timeout: 30
+  loop:
+    - {key: version, path: sys/version}
+    - {key: ready, path: sys/ready}
+    - {key: rule, path: "ltm/cipher/rule/~Common~{{ pqc_bigip_names.rule }}"}
+    - {key: group, path: "ltm/cipher/group/~Common~{{ pqc_bigip_names.group }}"}
+    - {key: clientssl, path: "ltm/profile/client-ssl/~Common~{{ pqc_bigip_names.clientssl }}"}
+    - {key: serverssl, path: "ltm/profile/server-ssl/~Common~{{ pqc_bigip_names.serverssl }}"}
+    - {key: virtual, path: "ltm/virtual/~Common~{{ pqc_bigip_names.virtual }}"}
+    - {key: fips, path: sys/db/security.fips140.compliance}
+  loop_control:
+    label: "{{ item.key }}"
+  register: pqc_bigip_raw
+  failed_when: false
+
+- name: BIG-IP | normalize
+  ansible.builtin.set_fact:
+    pqc_bigip: >-
+      {{ dict(pqc_bigip_raw.results | map(attribute='item.key')
+              | zip(pqc_bigip_raw.results | map('pqc_bigip_answer'))) | pqc_bigip_facts(pqc_bigip_names) }}

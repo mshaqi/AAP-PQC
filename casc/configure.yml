@@ -1,0 +1,243 @@
+---
+# Configuration as code for the AAP 2.7 PQC lab.
+#
+# Reads casc/vars/*.yml (infra.aap_configuration variable names) and applies them with the certified
+# ansible.controller modules through the platform gateway. aap-pqc-lab.sh runs it on the AAP host,
+# inside the supported execution environment:
+#
+#   podman run --rm --network host -v "$PWD":/runner/project:Z -w /runner/project \
+#     registry.redhat.io/ansible-automation-platform-27/ee-supported-rhel9:latest \
+#     ansible-playbook casc/configure.yml -e @casc/secrets.yml
+#
+# The same data works with the Red Hat CoP collection:  ansible-playbook infra.aap_configuration.dispatch
+- name: AAP-PQC | configuration as code
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars/10_credentials.yml
+    - vars/20_project_inventory.yml
+    - vars/30_job_templates.yml
+    - vars/40_workflows.yml
+  vars:
+    aap_hostname: "{{ lookup('ansible.builtin.env', 'AAP_HOSTNAME') | default('https://localhost', true) }}"
+    aap_username: "{{ lookup('ansible.builtin.env', 'AAP_USERNAME') | default('admin', true) }}"
+    aap_password: "{{ lookup('ansible.builtin.env', 'AAP_PASSWORD') }}"
+    aap_validate_certs: false
+    pqc_casc_launch_bootstrap: false
+  module_defaults:
+    group/ansible.controller.controller:
+      controller_host: "{{ aap_hostname }}"
+      controller_username: "{{ aap_username }}"
+      controller_password: "{{ aap_password }}"
+      validate_certs: "{{ aap_validate_certs }}"
+      request_timeout: 60
+  tasks:
+    - name: The gateway answers
+      ansible.builtin.uri:
+        url: "{{ aap_hostname }}/api/gateway/v1/ping/"
+        validate_certs: false
+      register: pqc_ping
+      retries: 30
+      delay: 10
+      until: pqc_ping.status == 200
+
+    - name: Credential types
+      ansible.controller.credential_type:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        kind: "{{ item.kind }}"
+        inputs: "{{ item.inputs }}"
+        injectors: "{{ item.injectors }}"
+        state: present
+      loop: "{{ controller_credential_types }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Credentials
+      ansible.controller.credential:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        organization: "{{ item.organization }}"
+        credential_type: "{{ item.credential_type }}"
+        inputs: "{{ item.inputs }}"
+        update_secrets: true
+        state: present
+      loop: "{{ controller_credentials }}"
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+
+    - name: Organization uses public Galaxy for project requirements
+      ansible.controller.organization:
+        name: "{{ item.name }}"
+        galaxy_credentials: "{{ item.galaxy_credentials }}"
+        state: present
+      loop: "{{ controller_organizations }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: pqc_org
+      ignore_errors: true
+
+    - name: Organization galaxy credential (fallback through the controller API association endpoint)
+      when: pqc_org is failed
+      block:
+        - name: Look up the organization and the credential
+          ansible.builtin.set_fact:
+            pqc_org_id: "{{ query('ansible.controller.controller_api', 'organizations', query_params={'name': 'Default'}, host=aap_hostname, username=aap_username, password=aap_password, verify_ssl=false) | map(attribute='id') | first }}"
+            pqc_gal_id: "{{ query('ansible.controller.controller_api', 'credentials', query_params={'name': 'PQC Lab - Ansible Galaxy'}, host=aap_hostname, username=aap_username, password=aap_password, verify_ssl=false) | map(attribute='id') | first }}"
+
+        - name: Associate
+          ansible.builtin.uri:
+            url: "{{ aap_hostname }}/api/controller/v2/organizations/{{ pqc_org_id }}/galaxy_credentials/"
+            method: POST
+            url_username: "{{ aap_username }}"
+            url_password: "{{ aap_password }}"
+            force_basic_auth: true
+            validate_certs: false
+            body_format: json
+            body: {id: "{{ pqc_gal_id | int }}"}
+            status_code: [204, 400]
+
+        - name: Galaxy credentials the organization has now
+          ansible.builtin.uri:
+            url: "{{ aap_hostname }}/api/controller/v2/organizations/{{ pqc_org_id }}/galaxy_credentials/?page_size=200"
+            url_username: "{{ aap_username }}"
+            url_password: "{{ aap_password }}"
+            force_basic_auth: true
+            validate_certs: false
+          register: pqc_org_gal
+
+        # The installer adds hub credentials that point at the hub FQDN; project sync then fails with 401
+        # (access.redhat.com/node/7129689). The lab hub has no content, so keep only public Galaxy.
+        - name: Remove the other galaxy credentials from the organization
+          ansible.builtin.uri:
+            url: "{{ aap_hostname }}/api/controller/v2/organizations/{{ pqc_org_id }}/galaxy_credentials/"
+            method: POST
+            url_username: "{{ aap_username }}"
+            url_password: "{{ aap_password }}"
+            force_basic_auth: true
+            validate_certs: false
+            body_format: json
+            body: {id: "{{ item | int }}", disassociate: true}
+            status_code: [204]
+          loop: "{{ pqc_org_gal.json.results | map(attribute='id') | reject('equalto', pqc_gal_id | int) | list }}"
+
+    - name: Execution environment
+      ansible.controller.execution_environment:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        image: "{{ item.image }}"
+        pull: "{{ item.pull }}"
+        credential: "{{ item.credential }}"
+        organization: "{{ item.organization }}"
+        state: present
+      loop: "{{ controller_execution_environments }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Project (syncs the Git repository and installs collections/requirements.yml)
+      ansible.controller.project:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        organization: "{{ item.organization }}"
+        scm_type: "{{ item.scm_type }}"
+        scm_url: "{{ item.scm_url }}"
+        scm_branch: "{{ item.scm_branch }}"
+        scm_clean: "{{ item.scm_clean }}"
+        scm_update_on_launch: "{{ item.scm_update_on_launch }}"
+        scm_update_cache_timeout: "{{ item.scm_update_cache_timeout }}"
+        default_environment: "{{ item.default_environment }}"
+        wait: true
+        update_project: true
+        timeout: 900
+        state: present
+      loop: "{{ controller_projects }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Inventory
+      ansible.controller.inventory:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        organization: "{{ item.organization }}"
+        variables: "{{ item.variables | default({}) }}"
+        state: present
+      loop: "{{ controller_inventories }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Hosts
+      ansible.controller.host:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        inventory: "{{ item.inventory }}"
+        enabled: "{{ item.enabled | default(true) | bool }}"
+        variables: "{{ item.variables }}"
+        state: present
+      loop: "{{ controller_hosts }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Groups
+      ansible.controller.group:
+        name: "{{ item.name }}"
+        inventory: "{{ item.inventory }}"
+        hosts: "{{ item.hosts }}"
+        preserve_existing_hosts: false
+        state: present
+      loop: "{{ controller_groups }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Job templates (with surveys)
+      ansible.controller.job_template:
+        name: "{{ item.name }}"
+        description: "{{ item.description }}"
+        organization: "{{ item.organization }}"
+        project: "{{ item.project }}"
+        inventory: "{{ item.inventory }}"
+        playbook: "{{ item.playbook }}"
+        execution_environment: "{{ item.execution_environment }}"
+        credentials: "{{ item.credentials }}"
+        job_type: "{{ item.job_type }}"
+        verbosity: "{{ item.verbosity }}"
+        allow_simultaneous: "{{ item.allow_simultaneous }}"
+        ask_variables_on_launch: "{{ item.ask_variables_on_launch }}"
+        extra_vars: "{{ item.extra_vars }}"
+        survey_enabled: "{{ item.survey_enabled }}"
+        survey_spec: "{{ item.survey_spec | default(omit) }}"
+        state: present
+      loop: "{{ controller_templates }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Workflows (end to end per platform, plus the lab bootstrap)
+      ansible.controller.workflow_job_template:
+        name: "{{ item.name }}"
+        description: "{{ item.description }}"
+        organization: "{{ item.organization }}"
+        inventory: "{{ item.inventory }}"
+        allow_simultaneous: "{{ item.allow_simultaneous }}"
+        survey_enabled: "{{ item.survey_enabled }}"
+        survey_spec: "{{ item.survey_spec | default(omit) }}"
+        destroy_current_nodes: "{{ item.destroy_current_nodes }}"
+        workflow_nodes: "{{ item.workflow_nodes }}"
+        state: present
+      loop: "{{ controller_workflows }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Launch the lab bootstrap workflow and wait (aap-pqc-lab.sh up sets pqc_casc_launch_bootstrap)
+      ansible.controller.workflow_launch:
+        name: PQC | Lab | Bootstrap
+        wait: true
+        timeout: 3600
+      register: pqc_bootstrap
+      when: pqc_casc_launch_bootstrap | bool
+
+    - name: Done
+      ansible.builtin.debug:
+        msg:
+          - "Configured {{ controller_templates | length }} job templates and {{ controller_workflows | length }} workflows."
+          - "Bootstrap workflow: {{ pqc_bootstrap.status | default('not launched') }}"

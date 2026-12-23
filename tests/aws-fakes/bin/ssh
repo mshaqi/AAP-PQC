@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Fake ssh: runs the remote command in $SIM/hosts/<machine>/<user> with tests/aws-fakes/remotebin first in PATH.
+Aliases come from the lab's ssh_config (pqc-aap = aap@aap host, pqc-aap-ec2 = ec2-user@aap host, ...)."""
+import json, os, subprocess, sys
+
+SIM = os.environ["SIM"]
+FAKES = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+args = sys.argv[1:]
+open(os.path.join(SIM, "ssh.log"), "a").write("ssh " + " ".join(args) + "\n")
+i, host = 0, None
+while i < len(args):
+    a = args[i]
+    if a in ("-F", "-o", "-p", "-i", "-I", "-W", "-L"): i += 2; continue
+    if a.startswith("-"): i += 1; continue
+    host = a; i += 1; break
+cmd = " ".join(args[i:])
+ALIAS = {"pqc-aap": ("aap", "aap"), "pqc-aap-ec2": ("aap", "ec2-user"), "pqc-tools": ("tools", "ec2-user"),
+         "pqc-rhel10": ("rhel10", "ec2-user"), "pqc-fips": ("fips", "ec2-user"), "pqc-bigip": ("bigip", "admin")}
+if host not in ALIAS:
+    sys.stderr.write("ssh: Could not resolve hostname %s\n" % host); sys.exit(255)
+machine, user = ALIAS[host]
+ROLE = {"aap": "aap", "tools": "tools", "rhel10": "rhel", "fips": "green", "bigip": "bigip"}[machine]
+st = json.load(open(os.path.join(SIM, "aws.json")))
+running = [v for v in st["instances"].values() if v["role"] == ROLE and v["state"] == "running"]
+if not running or os.path.exists(os.path.join(SIM, "down-" + machine)):
+    sys.stderr.write("ssh: connect to host port 22: Connection timed out\n"); sys.exit(255)
+M = os.path.join(SIM, "hosts", machine)
+H = os.path.join(M, user)
+os.makedirs(H, exist_ok=True)
+if not cmd:
+    print("INTERACTIVE %s@%s" % (user, machine)); sys.exit(0)
+if machine == "bigip" and os.environ.get("FAKE_BIGIP_NO_SSH"):
+    sys.stderr.write("admin@10.50.1.20: Permission denied (publickey).\n"); sys.exit(255)
+for real, fake in (("/var/lib/aap-pqc-ready", M + "/ready"), ("/etc/redhat-release", M + "/redhat-release"),
+                   ("/proc/sys/crypto/fips_enabled", M + "/fips_enabled"), ("/var/log/cloud-init-output.log", M + "/cloud-init.log")):
+    cmd = cmd.replace(real, fake)
+env = dict(os.environ, HOME=H, PATH=os.path.join(FAKES, "remotebin") + ":" + os.environ["PATH"], FAKE_MACHINE=machine)
+sys.exit(subprocess.run(["bash", "-c", cmd], cwd=H, env=env).returncode)

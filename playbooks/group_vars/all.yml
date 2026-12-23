@@ -1,0 +1,183 @@
+---
+# ===========================================================================
+# AAP-PQC lab settings. Survey answers and job-template extra_vars override these.
+# ===========================================================================
+
+pqc_org_name: "Agency"
+# nist  = hybrid ML-KEM key exchange + ML-DSA-65 server identity (default)
+# cnsa2 = ML-DSA-87 server identity, and the CNSA 2.0 parameter check becomes a gate
+pqc_profile: nist
+
+# Which platform a phase playbook works on: rhel | fips | windows | network
+pqc_platform: rhel
+pqc_platform_labels:
+  rhel: "RHEL 10.3"
+  fips: "RHEL FIPS + PIV (green image)"
+  windows: "Windows Server 2025"
+  network: "F5 BIG-IP (TLS 1.3 virtual server)"
+
+# Remediation: apply = change the systems, check = report what would change
+pqc_remediation_mode: apply
+
+# Scanner selection (survey): native | cbomkit | sonar | all
+pqc_scanner: native
+pqc_tpa_upload: false
+
+# --- where the lab keeps evidence and reports (on the tools host) ------------
+pqc_tools_host: "{{ groups['tools'][0] }}"
+pqc_store: /srv/pqc
+pqc_runs_dir: "{{ pqc_store }}/runs"
+pqc_latest_dir: "{{ pqc_store }}/latest"
+pqc_pki_dir: "{{ pqc_store }}/pki"
+pqc_scan_dir: "{{ pqc_store }}/scans"
+pqc_www_dir: /usr/share/nginx/html/reports
+pqc_public_tools: "{{ hostvars[pqc_tools_host].pqc_public_address | default(hostvars[pqc_tools_host].ansible_host) }}"
+pqc_reports_url: "https://{{ pqc_public_tools }}/reports"
+
+# One folder per workflow run; standalone job templates share "adhoc".
+pqc_run_key: "{{ ('wf' ~ awx_workflow_job_id) if (awx_workflow_job_id | default('', true) | string | length > 0) else 'adhoc' }}"
+pqc_run_dir: "{{ pqc_runs_dir }}/{{ pqc_run_key }}/{{ pqc_platform }}"
+
+# --- demo service on the Linux targets ---------------------------------------
+pqc_tls_port: 443
+pqc_web_root: /usr/share/nginx/html/pqc-demo
+pqc_cert_dir: /etc/pki/nginx
+pqc_key_dir: /etc/pki/nginx/private
+pqc_identity_ports: "{{ [pqc_tls_port] }}"
+pqc_verify_ports: "{{ [pqc_tls_port] }}"
+pqc_demo_app_dir: /opt/pqc-demo-app
+
+# --- discovery ----------------------------------------------------------------
+pqc_cert_paths:
+  - /etc/pki/tls/certs
+  - /etc/pki/nginx
+  - /etc/pki/ca-trust/source/anchors
+pqc_sbom_scope: crypto
+pqc_probe_skip_ports: [22, 25, 53, 80, 111, 2049, 5355, 9000]
+pqc_probe_timeout: 6
+
+# --- remediation ------------------------------------------------------------------
+# RHEL System Roles: the certified collection when the EE has it, else the upstream role
+pqc_crypto_policies_roles:
+  - redhat.rhel_system_roles.crypto_policies
+  - fedora.linux_system_roles.crypto_policies
+pqc_leaf_days: 90
+pqc_leaf_algorithm: "{{ 'mldsa87' if pqc_profile == 'cnsa2' else 'mldsa65' }}"
+pqc_ca_algorithm: mldsa87
+pqc_evidence_algorithm: mldsa87
+
+# FIPS hosts: hybrid-only key exchange is opt-in, and refused unless AAP itself can still connect
+pqc_fips_enforce_hybrid_only: false
+pqc_fips_hybrid_only_module: PQ-KEX-ONLY
+
+# Virtual PIV (SoftHSM token on the tools host stands in for a smart card)
+pqc_piv_user: pivadmin
+pqc_piv_token_label: PIV-Virtual
+pqc_piv_key_label: piv-auth
+pqc_piv_module: /usr/lib64/pkcs11/libsofthsm2.so
+
+# --- how probes reach each host ----------------------------------------------------
+pqc_address: "{{ ansible_host | default(inventory_hostname) }}"
+
+# Subject Alternative Names for issued server certificates (needs gathered facts); the strict
+# verification clients check the address they connect to (pqc_address) against these.
+pqc_san: >-
+  {{ (['DNS:' ~ inventory_hostname]
+      + (['IP:' ~ pqc_address] if (pqc_address is regex('^[0-9.]+$') or ':' in pqc_address) else ['DNS:' ~ pqc_address])
+      + (['DNS:' ~ ansible_facts['fqdn']] if (ansible_facts['fqdn'] | default('localhost')) not in ['localhost', 'localhost.localdomain'] else [])
+      + (['DNS:' ~ ansible_facts['hostname']] if (ansible_facts['hostname'] | default('localhost')) not in ['localhost'] else [])
+      + (['IP:' ~ ansible_facts['default_ipv4']['address']] if (ansible_facts['default_ipv4'] | default({})).get('address') else []))
+     | unique | join(',') }}
+
+# OpenSSL 3.5 group and signature-algorithm names (RHEL 10 "Securing networks")
+pqc_groups_hybrid: "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024"
+pqc_groups_hybrid_fips: "SecP256r1MLKEM768:SecP384r1MLKEM1024"
+pqc_groups_classical: "X25519:secp256r1:secp384r1"
+pqc_sigalgs_pq: "mldsa65:mldsa87:mldsa44"
+pqc_sigalgs_classical: "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ed25519"
+
+pqc_discovery_probes:
+  - {name: default}
+  - {name: pq-kex, groups: "{{ pqc_groups_hybrid }}"}
+  - {name: pq-kex-fips, groups: "{{ pqc_groups_hybrid_fips }}"}
+  - {name: pq-auth, sigalgs: "{{ pqc_sigalgs_pq }}"}
+  - {name: classical, groups: "{{ pqc_groups_classical }}", sigalgs: "{{ pqc_sigalgs_classical }}"}
+
+# Verification clients run on the tools host (RHEL 10.3, OpenSSL 3.5) and check chains + names
+pqc_verify_probes:
+  - {name: default-client, cafile: "{{ pqc_pki_dir }}/trust-bundle.pem", strict: true}
+  - {name: pq-client, groups: "{{ pqc_groups_hybrid }}", sigalgs: "{{ pqc_sigalgs_pq }}", cafile: "{{ pqc_pki_dir }}/pqc-ca/ca.crt", strict: true}
+  - {name: legacy-client, groups: "{{ pqc_groups_classical }}", sigalgs: "{{ pqc_sigalgs_classical }}", cafile: "{{ pqc_pki_dir }}/legacy-ca/ca.crt", strict: true}
+  - {name: cnsa2, groups: "SecP384r1MLKEM1024", sigalgs: "mldsa87", cafile: "{{ pqc_pki_dir }}/pqc-ca/ca.crt", strict: true}
+
+# FIPS hosts keep classical (FIPS-approved) certificates; the PQ part is the key exchange
+pqc_verify_probes_fips:
+  - {name: default-client, cafile: "{{ pqc_pki_dir }}/trust-bundle.pem", strict: true}
+  - {name: pq-client, groups: "{{ pqc_groups_hybrid_fips }}", cafile: "{{ pqc_pki_dir }}/trust-bundle.pem", strict: true}
+  - {name: x25519-hybrid-client, groups: "X25519MLKEM768", cafile: "{{ pqc_pki_dir }}/trust-bundle.pem", strict: true}
+  - {name: legacy-client, groups: "{{ pqc_groups_classical }}", sigalgs: "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pkcs1_sha256", cafile: "{{ pqc_pki_dir }}/legacy-ca/ca.crt", strict: true}
+  - {name: cnsa2, groups: "SecP384r1MLKEM1024", cafile: "{{ pqc_pki_dir }}/trust-bundle.pem", strict: true}
+
+# Windows: verification clients (no ML-DSA certificates on Windows in this lab)
+pqc_verify_probes_windows:
+  - {name: default-client}
+  - {name: pq-client, groups: "{{ pqc_groups_hybrid }}"}
+  - {name: x25519-hybrid-client, groups: "X25519MLKEM768"}
+  - {name: legacy-client, groups: "{{ pqc_groups_classical }}"}
+pqc_windows_tls_port: 443
+pqc_windows_groups_enable:
+  - X25519_MLKEM768
+  - SecP256r1_MLKEM768
+  - SecP384r1_MLKEM1024
+pqc_windows_min_ubr: 33158        # Windows Server 2025 build 26100.33158 = KB5099536 (July 14, 2026)
+
+# --- network: F5 BIG-IP VE (TLS 1.3 virtual server in front of the rhel10 app) -------------
+# BIG-IP 17.5.1+ offers hybrid ML-KEM (X25519MLKEM768) on client-side and server-side TLS 1.3;
+# 21.1+ adds the NIST-curve hybrids (P256rMLKEM768, P384rMLKEM1024). Management REST is on 8443
+# (single-NIC BIG-IP VE); the virtual server listens on 443 and forwards to rhel10:443.
+pqc_bigip_api: "https://{{ pqc_address }}:8443/mgmt/tm"
+pqc_bigip_user: "{{ lookup('ansible.builtin.env', 'PQC_BIGIP_USER') | default('admin', true) }}"
+pqc_bigip_password: "{{ lookup('ansible.builtin.env', 'PQC_BIGIP_PASSWORD') | default('', true) }}"
+pqc_bigip_backend: "{{ (groups['bigip_backends'] | default(['rhel10']))[0] }}"
+pqc_bigip_backend_port: 443
+pqc_bigip_vip_port: 443
+pqc_bigip_names: {rule: pqc_rule, group: pqc_group, clientssl: pqc_clientssl, serverssl: pqc_serverssl, pool: pqc_pool, virtual: pqc_vs}
+# Explicit groups (not DEFAULT, whose content changes between TMOS releases): the before state is
+# classical on every release.
+pqc_bigip_dh_before: "P256:X25519:P384"
+# Tried in order; BIG-IP rejects names it does not know, so the last string it accepts stays
+# (17.5.1: the first; 21.1+: one with the NIST-curve hybrids). Hybrid groups come first so TLS 1.3
+# clients get them (BIG-IP chooses by its own order); the classical groups stay for older clients.
+pqc_bigip_dh_after:
+  - "X25519MLKEM768:P256:X25519:P384"
+  - "X25519MLKEM768:P256MLKEM768:P384MLKEM1024:P256:X25519:P384"
+  - "X25519MLKEM768:P256rMLKEM768:P384rMLKEM1024:P256:X25519:P384"
+pqc_bigip_min_version: "17.5.1"
+pqc_bigip_nist_hybrid_version: "21.1"
+# F5 bug ID 2064505: TLS 1.2 handshakes fail when hybrid groups precede classic ones (17.5.1 to 17.5.1.6)
+pqc_bigip_tls12_bug_fixed: ["17.5.1.8", "21.0.0"]
+pqc_verify_probes_network:
+  - {name: default-client}
+  - {name: pq-client, groups: "X25519MLKEM768"}
+  - {name: nist-hybrid-client, groups: "SecP256r1MLKEM768:SecP384r1MLKEM1024:secp256r1:secp384r1"}   # like a FIPS-mode client
+  - {name: legacy-client, groups: "{{ pqc_groups_classical }}"}
+
+# --- external scanners ------------------------------------------------------------
+# CBOMkit-theia: the tools server pulls the first of these that works (pinned release, then latest, then edge)
+# and tags it locally as pqc_cbomkit_image, so every scan uses the same image.
+pqc_cbomkit_sources:
+  - ghcr.io/cbomkit/cbomkit-theia:1.3
+  - ghcr.io/cbomkit/cbomkit-theia:latest
+  - ghcr.io/cbomkit/cbomkit-theia:edge
+pqc_cbomkit_image: localhost/pqc/cbomkit-theia:lab
+pqc_cbomkit_linux_dirs: [/etc/pki/nginx, /etc/pki/tls/certs, /etc/ssh, /etc/crypto-policies/back-ends, /etc/nginx]
+pqc_sonar_image: docker.io/library/sonarqube:community
+pqc_sonar_scanner_image: docker.io/sonarsource/sonar-scanner-cli:latest
+pqc_sonar_url: http://127.0.0.1:9000/sonar      # SonarQube runs with web context /sonar behind nginx
+pqc_sonar_admin_password: "{{ lookup('ansible.builtin.env', 'PQC_SONAR_ADMIN_PASSWORD') | default('', true) }}"
+
+# Red Hat Trusted Profile Analyzer (optional, needs the "PQC Lab - TPA" credential)
+pqc_tpa_api_url: "{{ lookup('ansible.builtin.env', 'PQC_TPA_API_URL') | default('', true) }}"
+pqc_tpa_token_url: "{{ lookup('ansible.builtin.env', 'PQC_TPA_TOKEN_URL') | default('', true) }}"
+pqc_tpa_client_id: "{{ lookup('ansible.builtin.env', 'PQC_TPA_CLIENT_ID') | default('', true) }}"
+pqc_tpa_client_secret: "{{ lookup('ansible.builtin.env', 'PQC_TPA_CLIENT_SECRET') | default('', true) }}"

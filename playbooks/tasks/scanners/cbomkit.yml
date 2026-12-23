@@ -1,0 +1,111 @@
+---
+# CBOMkit-theia (IBM Research, Post-Quantum Cryptography Alliance): certificates, keys, OpenSSL and
+# Java security config found in files. Public material is copied from the host to the tools host and
+# scanned there in the official container; private keys are excluded and never leave the host.
+- name: CBOMkit | scan folder on the tools host
+  ansible.builtin.file:
+    path: "{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit"
+    state: directory
+    mode: "0755"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: CBOMkit | collect public crypto material (Linux)
+  when: pqc_platform in ['rhel', 'fips']
+  block:
+    - name: CBOMkit | archive configuration and certificates (no private keys)
+      ansible.builtin.shell: >-
+        tar czf - --dereference --ignore-failed-read --exclude='*/private/*' --exclude='ssh_host_*_key' --exclude='*.key'
+        --exclude='*.secrets' --exclude='*.db' --exclude='*.p12' --exclude='*ca-bundle*' --exclude='*.0'
+        {{ pqc_cbomkit_linux_dirs | join(' ') }} 2>/dev/null | base64 -w0
+      register: pqc_cbk_tar
+      changed_when: false
+      become: true
+
+    - name: CBOMkit | unpack on the tools host
+      ansible.builtin.shell: |
+        set -e
+        d='{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit'
+        rm -rf "$d/material"; mkdir -p "$d/material"
+        base64 -d > "$d/material.tgz"
+        tar xzf "$d/material.tgz" -C "$d/material"
+      args:
+        stdin: "{{ pqc_cbk_tar.stdout }}"
+      changed_when: false
+      delegate_to: "{{ pqc_tools_host }}"
+      become: true
+
+- name: CBOMkit | collect public certificates (Windows)
+  when: pqc_platform == 'windows'
+  block:
+    - name: CBOMkit | export machine certificates (public part only) as a zip
+      ansible.windows.win_powershell:
+        script: |
+          $d = Join-Path $env:TEMP 'aap-pqc-scan'
+          Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $d | Out-Null
+          foreach ($c in Get-ChildItem Cert:\LocalMachine\My) {
+            $pem = "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($c.RawData, 'InsertLineBreaks') + "`n-----END CERTIFICATE-----`n"
+            Set-Content -Path (Join-Path $d ($c.Thumbprint + '.pem')) -Value $pem -Encoding ascii
+          }
+          (Get-TlsEccCurve) -join "`n" | Set-Content -Path (Join-Path $d 'schannel-groups.txt') -Encoding ascii
+          $zip = "$d.zip"; Remove-Item $zip -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$d\*" -DestinationPath $zip
+          $Ansible.Changed = $false
+          $Ansible.Result = [Convert]::ToBase64String([IO.File]::ReadAllBytes($zip))
+      register: pqc_cbk_zip
+
+    - name: CBOMkit | unpack on the tools host
+      ansible.builtin.shell: |
+        set -e
+        d='{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit'
+        rm -rf "$d/material"; mkdir -p "$d/material"
+        base64 -d > "$d/material.zip"
+        unzip -o -q "$d/material.zip" -d "$d/material"
+      args:
+        stdin: "{{ pqc_cbk_zip.result }}"
+      changed_when: false
+      delegate_to: "{{ pqc_tools_host }}"
+      become: true
+
+- name: CBOMkit | collect presented certificates (BIG-IP virtual server and management)
+  when: pqc_platform == 'network'
+  ansible.builtin.shell: |
+    set -e
+    d='{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit'
+    rm -rf "$d/material"; mkdir -p "$d/material"
+    for port in {{ pqc_bigip_vip_port }} 8443; do
+      timeout 15 openssl s_client -connect {{ pqc_address }}:$port -showcerts </dev/null 2>/dev/null \
+        | sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' > "$d/material/bigip-$port.pem" || true
+    done
+  changed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: CBOMkit | run CBOMkit-theia
+  ansible.builtin.shell: |
+    d='{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit'
+    podman run --rm -v "$d/material":/scan:ro,Z {{ pqc_cbomkit_image }} dir /scan > "$d/cbom.json" 2> "$d/cbomkit.log"
+    rc=$?
+    if [ $rc -ne 0 ] || ! jq -e '.bomFormat' "$d/cbom.json" >/dev/null 2>&1; then
+      echo '{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}' > "$d/cbom.json"
+      echo "CBOMkit-theia failed (rc=$rc): $(tail -1 "$d/cbomkit.log" | cut -c1-200)" > "$d/note.txt"
+    else
+      echo ok > "$d/note.txt"
+    fi
+  changed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: CBOMkit | read the CBOM and the run note
+  ansible.builtin.slurp:
+    src: "{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit/{{ item }}"
+  loop: [cbom.json, note.txt]
+  register: pqc_cbk_files
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+
+- name: CBOMkit | keep the result
+  ansible.builtin.set_fact:
+    pqc_cbomkit_bom: "{{ pqc_cbk_files.results[0].content | b64decode | from_json }}"
+    pqc_cbomkit_note: "{{ pqc_cbk_files.results[1].content | b64decode | trim }}"

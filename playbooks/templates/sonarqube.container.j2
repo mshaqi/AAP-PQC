@@ -1,0 +1,21 @@
+# Managed by AAP-PQC: SonarQube Community Build for the Sonar cryptography plugin (Podman quadlet).
+[Unit]
+Description=SonarQube (AAP-PQC lab)
+After=network-online.target
+
+[Container]
+Image={{ pqc_sonar_image }}
+ContainerName=sonarqube
+PublishPort=127.0.0.1:9000:9000
+Environment=SONAR_WEB_CONTEXT=/sonar
+Environment=SONAR_SEARCH_JAVAADDITIONALOPTS=-Dnode.store.allow_mmap=false
+Volume=sonarqube_data:/opt/sonarqube/data
+Volume=sonarqube_extensions:/opt/sonarqube/extensions
+Volume=sonarqube_logs:/opt/sonarqube/logs
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

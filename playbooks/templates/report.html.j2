@@ -1,0 +1,154 @@
+{#- AAP-PQC report: one platform, one run. Self-contained HTML, standard Jinja2 filters only. -#}
+{%- set m = model -%}
+{%- set fb = m.fleet_before -%}
+{%- set fa = m.fleet_after -%}
+{%- set pc = m.proof_counts | default({}) -%}
+{%- set ev = m.evidence | default({}) -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ m.title | e }} | {{ m.org | e }}</title>
+<style>
+:root{--red:#ee0000;--ink:#151515;--mute:#6a6e73;--line:#d2d2d2;--soft:#f5f5f5;--pass:#3e8635;--fail:#c9190b;--warn:#c58c00;--info:#2b9af3}
+*{box-sizing:border-box}body{margin:0;font-family:"Red Hat Text","Helvetica Neue",Arial,sans-serif;color:var(--ink);background:#fff;font-size:14px;line-height:1.45;font-variant-ligatures:none}
+header{background:var(--ink);color:#fff;padding:28px 40px 22px;border-bottom:6px solid var(--red)}
+header .kicker{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#c7c7c7}
+header h1{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:28px;margin:6px 0 4px;font-weight:700}
+header .meta{color:#c7c7c7;font-size:13px}header a{color:#fff}
+main{padding:28px 40px 40px;max-width:1280px;margin:0 auto}
+h2{font-family:"Red Hat Display",Arial,sans-serif;font-size:20px;margin:34px 0 12px;padding-bottom:6px;border-bottom:2px solid var(--ink)}
+h3{font-size:16px;margin:0 0 8px}h4{font-size:13px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.kpi{border:1px solid var(--line);border-top:4px solid var(--red);padding:14px 16px}
+.kpi .label{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+.kpi .value{font-family:"Red Hat Display",Arial,sans-serif;font-size:30px;font-weight:700;margin-top:4px}
+.kpi .value small{font-size:15px;color:var(--mute);font-weight:500}.arrow{color:var(--red);padding:0 6px}
+.mandates{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.mand{background:var(--soft);padding:12px 14px;border-left:4px solid var(--ink)}.mand b{display:block;font-size:13px}.mand .due{font-size:12px;color:var(--mute)}
+.host{border:1px solid var(--line);margin:18px 0;padding:18px 20px}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:var(--soft);border:1px solid var(--line);margin-left:6px;vertical-align:middle}
+.bar{height:10px;background:#e7e7e7;position:relative;margin:4px 0 8px;max-width:420px}.bar span{position:absolute;left:0;top:0;bottom:0;background:var(--pass)}.bar.before span{background:#8a8d90}
+table{border-collapse:collapse;width:100%;margin:8px 0 4px;font-size:13px}
+th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);border-bottom:1px solid var(--ink);padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
+.pill{display:inline-block;min-width:46px;text-align:center;font-size:11px;font-weight:700;padding:2px 7px;border-radius:3px;color:#fff;text-transform:uppercase}
+.pass,.good{background:var(--pass)}.fail,.high{background:var(--fail)}.warn,.medium{background:var(--warn)}.info,.na{background:#8a8d90}
+code,.mono{font-family:"Red Hat Mono",Menlo,Consolas,monospace;font-size:12px}
+.ev{background:var(--soft);padding:6px 8px;margin-top:4px;white-space:pre-wrap;font-family:"Red Hat Mono",Menlo,monospace;font-size:11.5px;color:#333}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}@media (max-width:900px){.cols{grid-template-columns:1fr}main{padding:20px}}
+.note{color:var(--mute);font-size:12px}footer{border-top:1px solid var(--line);color:var(--mute);font-size:12px;padding:16px 40px}
+</style>
+</head>
+<body>
+<header>
+  <div class="kicker">Red Hat Ansible Automation Platform &middot; {{ m.platform_label | e }} &middot; Post-quantum cryptography</div>
+  <h1>{{ m.title | e }}</h1>
+  <div class="meta">{{ m.org | e }} &middot; run {{ m.run | default('-') }} &middot; generated {{ m.generated_at }} &middot; profile {{ m.profile | upper }} &middot; scanners: AAP native{% if m.scanner in ['cbomkit', 'all'] %} + CBOMkit-theia{% endif %}{% if m.scanner in ['sonar', 'all'] %} + Sonar cryptography{% endif %} &middot; <a href="../../">all reports</a></div>
+</header>
+<main>
+<div class="kpis">
+  <div class="kpi"><div class="label">PQC readiness</div>
+    <div class="value">{% if fb %}{{ fb.score }}<small>%</small>{% endif %}{% if fb and fa %}<span class="arrow">&rarr;</span>{% endif %}{% if fa %}{{ fa.score }}<small>%</small>{% endif %}{% if not fb and not fa %}-{% endif %}</div></div>
+  <div class="kpi"><div class="label">High findings</div>
+    <div class="value">{% if fb %}{{ fb.high }}{% endif %}{% if fb and fa %}<span class="arrow">&rarr;</span>{% endif %}{% if fa %}{{ fa.high }}{% endif %}{% if not fb and not fa %}-{% endif %}</div></div>
+  <div class="kpi"><div class="label">Proofs passed</div>
+    <div class="value">{{ pc.pass | default(0) }}<small> / {{ pc.pass | default(0) + pc.fail | default(0) }}</small></div>
+    <div class="note">{{ pc.warn | default(0) }} warning(s), {{ pc.info | default(0) }} informational</div></div>
+  <div class="kpi"><div class="label">Evidence ({{ ev.algorithm | default('ML-DSA-87') }})</div>
+    <div class="value" style="font-size:20px;margin-top:10px">{{ 'Signature verified' if 'Verified' in (ev.signature | default('')) else 'NOT verified' }}</div>
+    <div class="note">{{ ev.files | default('?') }} files in the signed manifest</div></div>
+</div>
+
+<h2>What this maps to</h2>
+<div class="mandates">
+  <div class="mand"><b>Harvest now, decrypt later</b><span class="due">Key establishment: hybrid ML-KEM (FIPS 203)</span><div>TLS, SSH and IKEv2 key exchange checks per host below.</div></div>
+  <div class="mand"><b>Quantum forgery</b><span class="due">Signatures: ML-DSA (FIPS 204)</span><div>Certificates and authentication are tracked separately from key exchange.</div></div>
+  <div class="mand"><b>CBOM (CycloneDX 1.6)</b><span class="due">Native + external scanners, merged per host</span><div>Algorithms carry FIPS 140-3 certificationLevel and approval data.</div></div>
+  <div class="mand"><b>FIPS 140-3</b><span class="due">Mode vs. validation</span><div>"Works in FIPS mode" is not "FIPS-validated": the panel shows both.</div></div>
+  <div class="mand"><b>NIST IR 8547 / CNSA 2.0</b><span class="due">Deprecate classical public-key by 2030; CNSA 2.0 for NSS</span><div>Classical assets are tagged in each CBOM.</div></div>
+</div>
+<p class="note">These cards show where the evidence fits. They are not a compliance determination.</p>
+
+<h2>Hosts</h2>
+{% for h in m.hosts %}{% set c = h.current | default({}, true) %}{% set b = h.before %}{% set a = h.after %}
+<div class="host" id="{{ h.name | e }}">
+  <h3>{{ h.name | e }}<span class="badge">{{ c.os | default('?') }}</span>{% if c.fips %}<span class="badge">FIPS mode</span>{% endif %}<span class="badge">{{ c.platform | default(m.platform) }}</span></h3>
+  {% if b %}<div class="note">Before: {{ b.score }}% ({{ b.passed }}/{{ b.applicable }} checks)</div><div class="bar before"><span style="width:{{ b.score }}%"></span></div>{% endif %}
+  {% if a %}<div class="note">After: {{ a.score }}% ({{ a.passed }}/{{ a.applicable }} checks)</div><div class="bar"><span style="width:{{ a.score }}%"></span></div>{% endif %}
+  <div class="note">{{ c.policy.current | default('-') }}</div>
+
+  <h4>Checks ({{ 'after' if a else 'before' }} remediation)</h4>
+  <table><tr><th>Result</th><th>Check</th><th>Detail</th></tr>
+  {% for k in c.checks | default([]) %}<tr><td><span class="pill {{ k.result }}">{{ k.result }}</span></td><td>{{ k.label | e }}</td><td class="mono">{{ k.detail | default('') | e }}</td></tr>{% endfor %}
+  </table>
+
+  {% if c.endpoints | default([]) %}<h4>TLS endpoints (seen from the tools host)</h4>
+  <table><tr><th>Port</th><th>Key exchange</th><th>Protocol</th><th>Certificate</th><th>Hybrid PQ</th></tr>
+  {% for e in c.endpoints %}<tr><td>{{ e.port }}</td><td class="mono">{{ e.kex | default('?') }}</td><td>{{ e.protocol | default('') }}</td><td class="mono">{{ e.cert.key | default('?') }}{% if e.pq_cert %} + {{ e.pq_cert.key }}{% endif %}</td><td><span class="pill {{ 'pass' if e.hybrid_supported else 'fail' }}">{{ 'yes' if e.hybrid_supported else 'no' }}</span></td></tr>{% endfor %}
+  </table>{% endif %}
+
+  {% if c.ssh_views is defined %}<h4>SSH key exchange: who is talking matters</h4>
+  <table><tr><th>Client</th><th>Negotiated key exchange</th><th>Client version</th></tr>
+  {% for name, v in c.ssh_views.items() %}<tr><td>{{ name }}</td><td class="mono">{{ v.kex | default('-') }}</td><td class="mono">{{ v.client | default('') | e }}</td></tr>{% endfor %}
+  </table>{% if c.ssh_candidates | default({}) %}<div class="note">Server accepts: {% for k, v in c.ssh_candidates.items() %}{{ k }}={{ 'yes' if v else 'no' }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}{% endif %}
+
+  {% if c.windows is defined %}<h4>Windows Schannel and CNG</h4>
+  <table><tr><th>Item</th><th>Value</th></tr>
+  <tr><td>Build</td><td>26100.{{ c.windows.ubr }} (hybrid TLS needs {{ c.windows.min_ubr }}+)</td></tr>
+  <tr><td>Group order (first)</td><td class="mono">{{ c.windows.first_curve | default('default') }}</td></tr>
+  <tr><td>Hybrid groups enabled</td><td class="mono">{{ c.windows.hybrid_enabled | join(', ') or 'none' }}</td></tr>
+  <tr><td>CNG post-quantum</td><td class="mono">{% for k, v in c.windows.cng.items() %}{{ k }}={{ v }} {% endfor %}</td></tr></table>{% endif %}
+
+  {% if c.bigip is defined %}<h4>F5 BIG-IP: TLS 1.3 virtual server</h4>
+  <table><tr><th>Item</th><th>Value</th></tr>
+  <tr><td>Release</td><td class="mono">BIG-IP {{ c.bigip.version }} build {{ c.bigip.build }}</td></tr>
+  <tr><td>Cipher rule dh-groups</td><td class="mono">{{ c.bigip.dh_groups | default('?') }}</td></tr>
+  <tr><td>Client side: browser-style client (X25519MLKEM768)</td><td class="mono">{{ c.bigip.client_pq or 'no handshake' }}</td></tr>
+  <tr><td>Client side: default OpenSSL 3.5 client</td><td class="mono">{{ c.bigip.client_default or 'no handshake' }}</td></tr>
+  <tr><td>Client side: FIPS-style client (NIST-curve hybrids)</td><td class="mono">{{ c.bigip.client_nist or 'no handshake' }}</td></tr>
+  <tr><td>Client side: classical client</td><td class="mono">{{ c.bigip.client_legacy or 'no handshake' }}</td></tr>
+  <tr><td>Server side: BIG-IP &rarr; {{ c.bigip.backend }}:443</td><td class="mono">{{ c.bigip.server_side or 'not observed' }}{% if c.bigip.server_protocol %} {{ c.bigip.server_protocol }}{% endif %} &middot; app server policy {{ c.bigip.backend_policy or '?' }}</td></tr>
+  <tr><td>Request through the virtual server</td><td class="mono">HTTP {{ c.bigip.http_status or 'none' }}</td></tr>
+  <tr><td>Management HTTPS (8443)</td><td class="mono">{{ c.bigip.mgmt_group or '?' }}</td></tr></table>{% endif %}
+
+  {% if h.fips %}{% set f = h.fips %}<h4>FIPS 140-3</h4>
+  <table><tr><th>Item</th><th>Value</th></tr>
+  <tr><td>FIPS mode</td><td>{{ 'enabled' if f.mode in [true, 'True', 'true'] else 'disabled' }}{% if f.policy %} &middot; <span class="mono">{{ f.policy }}</span>{% endif %}</td></tr>
+  {% if f.provider %}<tr><td>Active FIPS provider</td><td class="mono">{{ f.provider.name }} {{ f.provider.version }} ({{ f.provider.status }})</td></tr>{% endif %}
+  <tr><td>Module</td><td>{{ f.module | default('-') }}{% if f.module_pkg %} <span class="mono">({{ f.module_pkg }})</span>{% endif %}</td></tr>
+  <tr><td>CMVP status (published)</td><td><b>{{ f.cmvp_status }}</b>{% if f.cmvp_cert %} &middot; certificate #{{ f.cmvp_cert }}{% endif %} &middot; as of {{ f.cmvp_as_of | default('?') }}{% if f.cmvp_source %} &middot; <a href="{{ f.cmvp_source }}">source</a>{% endif %}</td></tr>
+  <tr><td>Post-quantum algorithms inside the FIPS module</td><td>{{ 'yes' if f.pqc_in_fips_provider in [true, 'True', 'true'] else 'no (hybrid key exchange works in FIPS mode; the PQ part is not FIPS-validated)' }}</td></tr>
+  {% if f.note %}<tr><td>Note</td><td>{{ f.note | e }}</td></tr>{% endif %}</table>{% endif %}
+
+  {% if h.scan %}<h4>Scanners</h4>
+  <table><tr><th>Scanner</th><th>Result</th></tr>
+  <tr><td>AAP native (TLS client matrix)</td><td class="mono">groups: {{ h.scan.native_groups | default([]) | join(', ') or 'none' }}</td></tr>
+  <tr><td>CBOMkit-theia</td><td>{% if h.scan.cbomkit | default(none) %}{{ h.scan.cbomkit.components }} components {% for k, v in h.scan.cbomkit.by_type.items() %}<span class="badge">{{ k }} {{ v }}</span>{% endfor %}{% else %}{{ h.scan.cbomkit_note | default('not run') }}{% endif %}</td></tr>
+  <tr><td>Sonar cryptography (source code)</td><td>{% if h.scan.sonar | default(none) %}{{ h.scan.sonar.components }} components {% for k, v in h.scan.sonar.by_type.items() %}<span class="badge">{{ k }} {{ v }}</span>{% endfor %}{% else %}{{ h.scan.sonar_note | default('not run') }}{% endif %}</td></tr>
+  </table>{% endif %}
+
+  <h4>CBOM ({{ h.cbom_stats.crypto_assets | default(0) }} crypto assets in the merged CBOM)</h4>
+  <div>{% for f in h.files | default([]) %}<a class="badge" href="{{ h.name }}.{{ f }}.cdx.json">{{ f }}</a>{% endfor %}</div>
+  {% if h.cbom_stats.by_status | default({}) %}<div class="note">in use: {% for k, v in h.cbom_stats.by_status.items() %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+
+  {% if c.findings | default([]) %}<h4>Findings</h4>
+  <table><tr><th>Severity</th><th>Area</th><th>Asset</th><th>Issue</th><th>What to do</th></tr>
+  {% for f in c.findings %}<tr><td><span class="pill {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.area }}</td><td class="mono">{{ f.asset | e }}</td><td>{{ f.issue | e }}</td><td>{{ f.fix | e }}</td></tr>{% endfor %}
+  </table>{% endif %}
+
+  {% if h.proofs %}<h4>Proofs (verification from the outside)</h4>
+  <table><tr><th>Result</th><th>Proof</th><th>Expected / observed</th></tr>
+  {% for p in h.proofs %}<tr><td><span class="pill {{ p.result }}">{{ p.result }}</span></td><td>{{ p.label | e }}</td><td><div>expected: {{ p.expected | e }}</div><div>observed: <span class="mono">{{ p.observed | e }}</span></div>{% if p.evidence %}<div class="ev">{{ p.evidence | select | join('\n') | e }}</div>{% endif %}</td></tr>{% endfor %}
+  </table>{% endif %}
+</div>
+{% endfor %}
+
+<h2>Evidence pack</h2>
+<p>Every JSON document of this run (preflight, inventories, scanner output, CBOMs, proofs) is in <a href="evidence/">evidence/</a>, listed in a SHA-256 manifest signed with {{ ev.algorithm | default('ML-DSA-87') }}: <b>{{ ev.signature | default('-') }}</b>.</p>
+<div class="ev">cd evidence && openssl pkeyutl -verify -rawin -pubin -inkey signing.pub.pem -in MANIFEST.sha256 -sigfile MANIFEST.sha256.sig</div>
+</main>
+<footer>{{ m.kit }} &middot; Red Hat Ansible Automation Platform 2.7 &middot; evidence for discussion, not a compliance determination</footer>
+</body>
+</html>

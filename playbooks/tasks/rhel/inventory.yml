@@ -1,0 +1,83 @@
+---
+# Inventory the cryptography of a RHEL host (discover = phase before, verify = phase after).
+#   vars: pqc_phase (before|after), pqc_probe_set (list of TLS probes)
+- name: Inventory | scan policy, OpenSSL/OpenSSH, sshd, certificates, services, crypto RPMs, FIPS
+  pqc_host_scan:
+    cert_paths: "{{ pqc_cert_paths }}"
+    sbom_scope: "{{ pqc_sbom_scope }}"
+    probe_skip_ports: "{{ pqc_probe_skip_ports }}"
+  register: scan
+  become: true
+
+- name: Inventory | probe each TLS service from the tools host (what a traffic recorder would see)
+  pqc_tls_probe:
+    host: "{{ pqc_address }}"
+    ports: "{{ (scan.tls_candidate_ports | default([]) + ([pqc_tls_port] if pqc_phase == 'after' else [])) | unique }}"
+    probes: "{{ pqc_probe_set }}"
+    verify_name: "{{ pqc_address if pqc_phase == 'after' else omit }}"
+    timeout: "{{ pqc_probe_timeout }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  register: tls
+  when: (scan.tls_candidate_ports | default([]) | length > 0) or pqc_phase == 'after'
+
+- name: Inventory | SSH key exchange as a RHEL 10.3 admin workstation sees it (tools host)
+  pqc_ssh_probe:
+    host: "{{ pqc_address }}"
+    port: "{{ scan.ssh.port | default(22) }}"
+    user: "{{ ansible_user | default(omit) }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  register: ssh_tools
+
+- name: Inventory | SSH key exchange of the Ansible channel itself (from the AAP execution environment)
+  pqc_ssh_probe:
+    host: "{{ pqc_address }}"
+    port: "{{ scan.ssh.port | default(22) }}"
+    user: "{{ ansible_user | default(omit) }}"
+  delegate_to: localhost
+  become: false
+  register: ssh_aap
+
+- name: Inventory | metadata
+  ansible.builtin.set_fact:
+    pqc_meta:
+      host: "{{ inventory_hostname }}"
+      address: "{{ pqc_address }}"
+      phase: "{{ pqc_phase }}"
+      run_id: "{{ pqc_run_key }}"
+      platform: "{{ pqc_platform }}"
+      generated_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+      profile: "{{ pqc_profile }}"
+      role: target
+      identity_ports: "{{ pqc_identity_ports }}"
+    pqc_os_key: >-
+      {{ 'rhel-9' if (scan.os.major | default(0) | int) == 9 else
+         ('rhel-10.0' if (scan.os.major | default(0) | int) == 10 and (scan.os.minor | default(0) | int) == 0 else 'rhel-10') }}
+
+- name: Inventory | assessment, FIPS 140-3 panel and CBOM
+  ansible.builtin.set_fact:
+    pqc_fips: "{{ scan.fips | default({}) | pqc_fips_panel(pqc_fips_cmvp, pqc_os_key) }}"
+    pqc_summary: "{{ scan | pqc_assess(tls, ssh_aap, pqc_meta) }}"
+
+- name: Inventory | add both SSH views and the FIPS panel to the summary
+  ansible.builtin.set_fact:
+    pqc_summary: >-
+      {{ pqc_summary | combine({'fips_panel': pqc_fips,
+           'ssh_views': {'RHEL 10.3 admin client': {'kex': ssh_tools.default.kex | default(none), 'client': ssh_tools.client_version | default('')},
+                         'AAP execution environment': {'kex': ssh_aap.default.kex | default(none), 'client': ssh_aap.client_version | default(''),
+                                                       'client_pq_kex': ssh_aap.client_pq_kex | default([])}},
+           'ssh_candidates': ssh_tools.candidates | default({})}) }}
+    pqc_cbom_doc: "{{ scan | pqc_cbom(tls, ssh_aap, pqc_meta) | pqc_cbom_fips(pqc_fips) }}"
+
+- name: Inventory | save summary, CBOM and raw observations
+  ansible.builtin.include_tasks: ../common/save.yml
+  loop:
+    - {name: "{{ pqc_phase }}.summary", data: "{{ pqc_summary }}"}
+    - {name: "{{ pqc_phase }}.cbom", data: "{{ pqc_cbom_doc }}"}
+    - {name: "{{ pqc_phase }}.raw", data: "{{ {'scan': scan, 'tls': tls, 'ssh_tools': ssh_tools, 'ssh_aap': ssh_aap} }}"}
+  loop_control:
+    loop_var: ev
+    label: "{{ ev.name }}"
+  vars:
+    ev_name: "{{ ev.name }}"
+    ev_data: "{{ ev.data }}"

@@ -1,0 +1,29 @@
+# Managed by AAP-PQC: report site and SonarQube UI on the tools host.
+# TLS key exchange follows the system crypto policy: RHEL 10.3 offers X25519MLKEM768 first,
+# so current browsers negotiate hybrid post-quantum key exchange with this site.
+server {
+    listen 80;
+    return 301 https://$host$request_uri;
+}
+server {
+    listen       443 ssl;
+    server_name  _;
+    ssl_certificate     /etc/pki/nginx/reports.crt;
+    ssl_certificate_key /etc/pki/nginx/private/reports.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         PROFILE=SYSTEM;
+    root /usr/share/nginx/html;
+
+    location = / { return 302 /reports/; }
+    location /reports/ {
+        autoindex on;
+        types { text/html html; application/json json; text/plain pem sha256 sig txt; }
+        default_type text/plain;
+    }
+    location /sonar {
+        proxy_pass http://127.0.0.1:9000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        client_max_body_size 50m;
+    }
+}

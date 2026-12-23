@@ -1,0 +1,180 @@
+---
+# Virtual PIV for the FIPS + PIV green image.
+# The tools host acts as the administrator's workstation with a smart card: a SoftHSM token holds an
+# ECDSA P-384 key (non-exportable) and a PIV-style certificate from the lab's FIPS CA. The FIPS host
+# then accepts only that token-backed key for the PIV user, refuses passwords, and requires a smart
+# card for local logins (authselect with-smartcard-required). EC2 has no card readers, so a real card
+# is replaced by the PKCS#11 software token; the client and server code paths are the same.
+- name: PIV | packages on the workstation (tools host)
+  ansible.builtin.dnf:
+    name: [softhsm, opensc, openssh-clients, p11-kit]
+    state: present
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true
+
+- name: PIV | token PIN files (generated once, kept on the tools host)
+  ansible.builtin.shell: |
+    set -e
+    d={{ pqc_pki_dir }}/piv
+    mkdir -p "$d" && chmod 700 "$d"
+    [ -s "$d/pin" ] || (umask 077; printf '%08d' $(( (RANDOM << 15 | RANDOM) % 100000000 )) > "$d/pin")
+    [ -s "$d/so-pin" ] || (umask 077; printf '%08d' $(( (RANDOM << 15 | RANDOM) % 100000000 )) > "$d/so-pin")
+    printf '[piv]\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth,1.3.6.1.4.1.311.20.2.2\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n' > "$d/piv-ext.cnf"
+    printf '#!/bin/sh\ncat %s/pin\n' "$d" > "$d/askpass.sh" && chmod 700 "$d/askpass.sh"
+  changed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true
+
+- name: PIV | initialize the virtual card, key pair and certificate (idempotent)
+  ansible.builtin.shell: |
+    set -e
+    d={{ pqc_pki_dir }}/piv; mod={{ pqc_piv_module }}
+    if ! softhsm2-util --show-slots | grep -q "Label:.*{{ pqc_piv_token_label }}"; then
+      softhsm2-util --init-token --free --label "{{ pqc_piv_token_label }}" --pin "$(cat $d/pin)" --so-pin "$(cat $d/so-pin)"
+    fi
+    if ! pkcs11-tool --module "$mod" --token-label "{{ pqc_piv_token_label }}" --list-objects --type pubkey 2>/dev/null | grep -q "{{ pqc_piv_key_label }}"; then
+      pkcs11-tool --module "$mod" --token-label "{{ pqc_piv_token_label }}" --login --pin "$(cat $d/pin)" \
+        --keypairgen --key-type EC:secp384r1 --id 01 --label "{{ pqc_piv_key_label }}"
+      pkcs11-tool --module "$mod" --token-label "{{ pqc_piv_token_label }}" --read-object --type pubkey --id 01 -o "$d/piv.pub.der"
+      openssl pkey -pubin -inform DER -in "$d/piv.pub.der" -out "$d/piv.pub.pem"
+      openssl x509 -new -force_pubkey "$d/piv.pub.pem" -subj "/O={{ pqc_org_name }}/OU=PIV/CN={{ pqc_piv_user }}" \
+        -CA {{ pqc_pki_dir }}/fips-ca/ca.crt -CAkey {{ pqc_pki_dir }}/fips-ca/ca.key -sha384 -days 365 \
+        -extfile "$d/piv-ext.cnf" -extensions piv -out "$d/piv.crt"
+      openssl x509 -in "$d/piv.crt" -outform DER -out "$d/piv.crt.der"
+      pkcs11-tool --module "$mod" --token-label "{{ pqc_piv_token_label }}" --login --pin "$(cat $d/pin)" \
+        --write-object "$d/piv.crt.der" --type cert --id 01 --label "{{ pqc_piv_key_label }}"
+      echo CREATED
+    fi
+    ssh-keygen -D "$mod" | grep -i ecdsa | head -1 > "$d/piv.ssh.pub"
+    test -s "$d/piv.ssh.pub"
+  register: pqc_piv_token
+  changed_when: "'CREATED' in pqc_piv_token.stdout"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true
+
+- name: PIV | read the token's public SSH key
+  ansible.builtin.slurp:
+    src: "{{ pqc_pki_dir }}/piv/piv.ssh.pub"
+  register: pqc_piv_pub
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true
+
+- name: PIV | smart-card stack on the FIPS host
+  ansible.builtin.dnf:
+    name: [opensc, p11-kit, sssd, authselect]
+    state: present
+  become: true
+
+- name: "PIV | the PIV user (no password set: login only with the card)"
+  ansible.builtin.user:
+    name: "{{ pqc_piv_user }}"
+    comment: PIV-enforced administrator
+    groups: [wheel]
+    append: true
+    password_lock: true
+  become: true
+
+- name: PIV | authorize only the token-backed key for the PIV user
+  ansible.builtin.copy:
+    dest: "/home/{{ pqc_piv_user }}/.ssh/authorized_keys"
+    content: "{{ pqc_piv_pub.content | b64decode | trim }} PIV-Virtual\n"
+    owner: "{{ pqc_piv_user }}"
+    group: "{{ pqc_piv_user }}"
+    mode: "0600"
+  become: true
+
+- name: PIV | .ssh folder permissions
+  ansible.builtin.file:
+    path: "/home/{{ pqc_piv_user }}/.ssh"
+    state: directory
+    owner: "{{ pqc_piv_user }}"
+    group: "{{ pqc_piv_user }}"
+    mode: "0700"
+  become: true
+
+- name: PIV | sshd requires the card key for the PIV user and refuses passwords
+  block:
+    - name: PIV | sshd drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/40-pqc-piv.conf
+        content: |
+          # Managed by AAP-PQC: PIV enforcement for {{ pqc_piv_user }}.
+          # The automation account (ec2-user) keeps its own key: a documented service-account exception.
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          Match User {{ pqc_piv_user }}
+              AuthenticationMethods publickey
+              PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384,ecdsa-sha2-nistp256
+          Match all
+        mode: "0600"
+      become: true
+
+    - name: PIV | validate the whole sshd configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+      become: true
+  rescue:
+    - name: PIV | invalid sshd configuration, remove the drop-in
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/40-pqc-piv.conf
+        state: absent
+      become: true
+
+    - name: PIV | stop here
+      ansible.builtin.fail:
+        msg: "sshd rejected the PIV drop-in; it was removed and sshd is unchanged."
+
+- name: PIV | SSSD folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0711"
+  loop: [/etc/sssd/conf.d, /etc/sssd/pki]
+  become: true
+
+- name: PIV | SSSD smart-card authentication setting
+  ansible.builtin.copy:
+    dest: /etc/sssd/conf.d/40-pqc-piv.conf
+    content: |
+      # Managed by AAP-PQC. Mapping card certificates to users needs an identity source
+      # (IdM or AD, as in EKR); this lab demonstrates the SSH and policy side.
+      [pam]
+      pam_cert_auth = True
+    mode: "0600"
+  become: true
+
+- name: PIV | read the lab FIPS CA certificate
+  ansible.builtin.slurp:
+    src: "{{ pqc_pki_dir }}/fips-ca/ca.crt"
+  register: pqc_fips_ca
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  run_once: true
+
+- name: PIV | trust the lab FIPS CA for smart-card certificates
+  ansible.builtin.copy:
+    dest: /etc/sssd/pki/sssd_auth_ca_db.pem
+    content: "{{ pqc_fips_ca.content | b64decode }}"
+    mode: "0644"
+  become: true
+
+- name: PIV | require a smart card for local logins (authselect, with a backup to undo it)
+  ansible.builtin.shell: |
+    set -e
+    cur="$(authselect current 2>/dev/null || true)"
+    if echo "$cur" | grep -q with-smartcard-required; then echo UNCHANGED; exit 0; fi
+    authselect select sssd with-smartcard with-smartcard-required --force --backup=pqc-before-piv
+    echo CHANGED
+  register: pqc_piv_authselect
+  changed_when: "'CHANGED' in pqc_piv_authselect.stdout"
+  become: true
+
+- name: PIV | restart sshd
+  ansible.builtin.service:
+    name: sshd
+    state: restarted
+  become: true

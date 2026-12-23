@@ -1,0 +1,92 @@
+---
+# LAB | Reachability: can AAP reach every machine and the appliance? (also run by aap-pqc-lab.sh check)
+- name: "REACHABILITY | Linux hosts (SSH)"
+  hosts: tools:rhel_targets:fips_piv
+  gather_facts: false
+  ignore_unreachable: true
+  tasks:
+    - name: Ping over SSH
+      ansible.builtin.ping:
+      register: pqc_ping
+
+    - name: Release
+      ansible.builtin.command: cat /etc/redhat-release
+      register: pqc_rel
+      changed_when: false
+      when: pqc_ping is succeeded and not (pqc_ping.unreachable | default(false))
+
+    - name: Result
+      ansible.builtin.set_fact:
+        pqc_reach: >-
+          {{ {'host': inventory_hostname, 'check': 'SSH (ansible.builtin.ping)',
+              'status': 'PASS' if (pqc_ping.ping | default('')) == 'pong' else 'FAIL',
+              'detail': (pqc_rel.stdout | default('')) or (pqc_ping.msg | default('unreachable') | truncate(120)),
+              'fix': 'Check the instance is running and the PQC Lab - Linux SSH credential.'} }}
+
+- name: "REACHABILITY | Windows (WinRM over HTTPS)"
+  hosts: windows
+  gather_facts: false
+  ignore_unreachable: true
+  tasks:
+    - name: Ping over WinRM
+      ansible.windows.win_ping:
+      register: pqc_ping
+
+    - name: Result
+      ansible.builtin.set_fact:
+        pqc_reach: >-
+          {{ {'host': inventory_hostname, 'check': 'WinRM 5986 (ansible.windows.win_ping)',
+              'status': 'PASS' if (pqc_ping.ping | default('')) == 'pong' else 'FAIL',
+              'detail': 'pong' if (pqc_ping.ping | default('')) == 'pong' else (pqc_ping.msg | default('unreachable') | truncate(120)),
+              'fix': 'Windows needs ~10 minutes after first boot; check the PQC Lab - Windows credential.'} }}
+
+- name: "REACHABILITY | F5 BIG-IP (iControl REST)"
+  hosts: bigip
+  gather_facts: false
+  ignore_unreachable: true
+  tasks:
+    - name: TMOS version over iControl REST (port 8443)
+      ansible.builtin.uri:
+        url: "{{ pqc_bigip_api }}/sys/version"
+        url_username: "{{ pqc_bigip_user }}"
+        url_password: "{{ pqc_bigip_password }}"
+        force_basic_auth: true
+        validate_certs: false
+        timeout: 20
+      register: pqc_bigip_ping
+      ignore_errors: true
+
+    - name: Result
+      ansible.builtin.set_fact:
+        pqc_reach: >-
+          {{ {'host': inventory_hostname, 'check': 'iControl REST 8443 (sys/version)',
+              'status': 'PASS' if pqc_bigip_ping.status | default(0) == 200 else 'FAIL',
+              'detail': ('BIG-IP ' ~ ({'version': pqc_bigip_ping | pqc_bigip_answer} | pqc_bigip_facts).version)
+                        if pqc_bigip_ping.status | default(0) == 200 else (pqc_bigip_ping.msg | default('unreachable') | truncate(120)),
+              'fix': 'Check the AWS Marketplace subscription, that first boot finished, and the PQC Lab - BIG-IP API credential.'} }}
+
+- name: "REACHABILITY | Summary"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Collect
+      ansible.builtin.set_fact:
+        pqc_reach_all: >-
+          {{ groups['all'] | map('extract', hostvars) | selectattr('pqc_reach', 'defined') | map(attribute='pqc_reach') | list }}
+        pqc_reach_missing: >-
+          {{ groups['all'] | reject('in', ['localhost']) | map('extract', hostvars) | rejectattr('pqc_reach', 'defined')
+             | map(attribute='inventory_hostname') | list }}
+
+    - name: AAP can reach
+      ansible.builtin.debug:
+        msg: >-
+          {{ (pqc_reach_all + (pqc_reach_missing | map('pqc_missing_row') | list))
+             | pqc_preflight_table('AAP REACHABILITY (' ~ (pqc_reach_all | length) ~ ' answered)') }}
+
+    - name: Every machine must answer
+      ansible.builtin.assert:
+        that:
+          - pqc_reach_all | selectattr('status', 'equalto', 'FAIL') | list | length == 0
+          - pqc_reach_missing | length == 0
+        fail_msg: "Not every machine answered (see the table above)."
+        success_msg: "AAP reaches every machine and the appliance."

@@ -1,0 +1,60 @@
+---
+# Network "before" state: a TLS 1.3 virtual server on the BIG-IP in front of the rhel10 app, with
+# classical key exchange only (cipher rule dh-groups DEFAULT) on the client side and the server side.
+- name: Before | BIG-IP ready for configuration
+  ansible.builtin.include_tasks: bigip_facts.yml
+
+- name: Before | stop if the BIG-IP is not ready
+  ansible.builtin.assert:
+    that: pqc_bigip.ready_ok | bool
+    fail_msg: "BIG-IP not ready: {{ pqc_bigip.ready }} (license and provisioning take a few minutes after first boot)"
+
+- name: Before | cipher rule, group, profiles, pool and virtual server
+  ansible.builtin.include_tasks: bigip_object.yml
+  loop:
+    - kind: ltm/cipher/rule
+      name: "{{ pqc_bigip_names.rule }}"
+      body: {cipher: DEFAULT, dhGroups: "{{ pqc_bigip_dh_before }}", signatureAlgorithms: DEFAULT,
+             description: "AAP-PQC: key exchange groups for the demo virtual server"}
+    - kind: ltm/cipher/group
+      name: "{{ pqc_bigip_names.group }}"
+      body: {allow: [{name: "/Common/{{ pqc_bigip_names.rule }}"}]}
+    - kind: ltm/profile/client-ssl
+      name: "{{ pqc_bigip_names.clientssl }}"
+      # TLS 1.3 on (the built-in clientssl parent turns it off with no-tlsv1.3); ciphers come from the group
+      body: {defaultsFrom: /Common/clientssl, cipherGroup: "/Common/{{ pqc_bigip_names.group }}", ciphers: none,
+             tmOptions: [dont-insert-empty-fragments]}
+    - kind: ltm/profile/server-ssl
+      name: "{{ pqc_bigip_names.serverssl }}"
+      body: {defaultsFrom: /Common/serverssl, cipherGroup: "/Common/{{ pqc_bigip_names.group }}", ciphers: none,
+             tmOptions: [dont-insert-empty-fragments]}
+    - kind: ltm/pool
+      name: "{{ pqc_bigip_names.pool }}"
+      body:
+        members:
+          - name: "{{ hostvars[pqc_bigip_backend].ansible_host }}:{{ pqc_bigip_backend_port }}"
+            address: "{{ hostvars[pqc_bigip_backend].ansible_host }}"
+    - kind: ltm/virtual
+      name: "{{ pqc_bigip_names.virtual }}"
+      # single-NIC BIG-IP VE: listen on any address of the box (F5 lab pattern), all VLANs
+      body:
+        destination: "/Common/0.0.0.0:{{ pqc_bigip_vip_port }}"
+        mask: any
+        ipProtocol: tcp
+        pool: "/Common/{{ pqc_bigip_names.pool }}"
+        sourceAddressTranslation: {type: automap}
+        vlansDisabled: true
+        profiles:
+          - {name: /Common/tcp}
+          - {name: "/Common/{{ pqc_bigip_names.clientssl }}", context: clientside}
+          - {name: "/Common/{{ pqc_bigip_names.serverssl }}", context: serverside}
+  loop_control:
+    loop_var: obj
+    label: "{{ obj.kind }}/{{ obj.name }}"
+  vars:
+    bigip_kind: "{{ obj.kind }}"
+    bigip_name: "{{ obj.name }}"
+    bigip_body: "{{ obj.body }}"
+
+- name: Before | save
+  ansible.builtin.include_tasks: bigip_save.yml

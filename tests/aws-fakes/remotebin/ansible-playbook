@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Fake AAP containerized installer run (ansible-playbook -i inventory-pqc ansible.containerized_installer.install)."""
+import json, os, sys
+SIM = os.environ["SIM"]
+args = sys.argv[1:]
+inv = args[args.index("-i") + 1]
+text = open(inv).read()
+assert "registry_username=" in text and "controller_license_file=" in text and "<set your own>" not in text, "bad inventory"
+for t in ("ansible.containerized_installer.preflight : Check system memory", "ansible.containerized_installer.automationgateway : Start the gateway"):
+    print("TASK [%s] ****" % t)
+if os.environ.get("INSTALL_FAIL"):
+    print("fatal: [aap.pqc.lab]: FAILED! => {\"msg\": \"Not enough memory\"}"); sys.exit(2)
+RF = os.path.join(SIM, "remote.json")
+remote = json.load(open(RF)) if os.path.exists(RF) else {}
+remote["installed"] = True
+json.dump(remote, open(RF, "w"))
+print("PLAY RECAP ****\naap.pqc.lab : ok=500 changed=200 failed=0")
