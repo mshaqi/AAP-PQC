@@ -95,7 +95,15 @@ check "a good manifest passes plan"                          'grep -q "manifest:
 out="$(PRIVATE_REPO=1 lab up)"
 check "a private/unpushed repo stops the build early"        'grep -q "AAP cannot read https://github.com/mshaqi/AAP-PQC.git" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log"'
 out="$(NOT_SUBSCRIBED=1 lab up)"
-check "F5 Marketplace subscription missing: clear fix"       'grep -q "cannot launch any F5 BIG-IP pay-as-you-go image yet" <<<"$out" && grep -q "F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps)" <<<"$out" && grep -q "only counts in the account it was granted to (111122223333 here)" <<<"$out" && grep -q "PQC_SKIP_BIGIP=1" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log"'
+check "F5 Marketplace subscription missing: clear fix"       'grep -q "account 111122223333 has no active F5 BIG-IP pay-as-you-go subscription (16 products tested" <<<"$out" && grep -q "F5 licenses AWS lists for this account: none" <<<"$out" && grep -q "https://aws.amazon.com/marketplace/pp/prodview-lphsy6izllsmq" <<<"$out" && ! grep -q "bring-your-own" <<<"$out" && ! grep -q "stopped at line" <<<"$out" && ! grep -q "cloudformation deploy" "$SIM/aws.log"'
+out="$(NOT_SUBSCRIBED=1 F5_PRODUCTS=code-payggood25mbps lab plan)"
+check "only GOOD subscribed (last in the catalog): found"    'grep -q "F5 BIG-IP   ami-f5good2110 on m5.xlarge" <<<"$out" && grep -q "plan complete" <<<"$out"'
+out="$(NOT_SUBSCRIBED=1 F5_PRODUCTS=code-paygbetter1gbps lab plan)"
+check "only BETTER 1Gbps subscribed: found, newest release"  'grep -q "F5 BIG-IP AMI: ami-xBetter1Gbps2110 " <<<"$out" && grep -q "plan complete" <<<"$out"'
+: > "$SIM/aws.log"; out="$(NOT_SUBSCRIBED=1 lab plan)"
+check "one test launch per product, not per image"           '[ "$(grep -c "run-instances .*--image-id ami-\(f5\|x\)[^ ]*.*" "$SIM/aws.log")" -le 20 ]'
+out="$(NOT_SUBSCRIBED=1 F5_PRODUCTS=code-byolallmodules1bootloc F5_LICENSES="F5 BIG-IP VE - ALL (BYOL, 1 Boot Location);AVAILABLE;2027-01-01T00:00:00|F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps);AVAILABLE;2026-01-01T00:00:00" lab plan)"
+check "says which F5 licenses it has: BYOL and an expired one" 'grep -q -- "- F5 BIG-IP VE - ALL (BYOL, 1 Boot Location): AVAILABLE, ends 2027-01-01" <<<"$out" && grep -q -- "- F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps): EXPIRED, ends 2026-01-01" <<<"$out" && grep -q "bring-your-own-license image (F5 BIGIP-21.1.0" <<<"$out" && grep -q "license key from F5" <<<"$out"'
 
 out="$(DRYRUN_DENIED=1 lab plan)"
 check "launches not allowed: names the machine and the reason" 'grep -q "this account cannot launch every lab machine" <<<"$out" && grep -q "AAP-host: r6i.xlarge refused" <<<"$out" && ! grep -q "stopped at line" <<<"$out"'
@@ -110,7 +118,7 @@ check "no default VPC: test launches use a subnet"           'grep -q "F5 Market
 out="$(NOT_SUBSCRIBED=1 PQC_SKIP_BIGIP=1 lab plan)"
 check "PQC_SKIP_BIGIP=1: plan completes without the BIG-IP"  'grep -q "building without the F5 BIG-IP" <<<"$out" && grep -q "F5 BIG-IP   skipped" <<<"$out" && grep -q "the lab needs 12" <<<"$out" && grep -q "plan complete" <<<"$out"'
 out="$(PQC_BIGIP_AMI=ami-f5good2110 lab plan)"
-check "PQC_BIGIP_AMI not subscribed: subscription message"   'grep -q "cannot launch any F5 BIG-IP pay-as-you-go image yet" <<<"$out"'
+check "PQC_BIGIP_AMI not subscribed: subscription message"   'grep -q "no active F5 BIG-IP pay-as-you-go subscription" <<<"$out"'
 out="$(RHEL_GA_ONLY=1 lab plan)"
 check "RHEL 10.3 release (_HVM_GA) image found, beta skipped" 'grep -q "RHEL AMI: ami-rhel103ga  RHEL-10.3.0_HVM_GA-" <<<"$out" && grep -q "plan complete" <<<"$out"'
 out="$(NO_RHEL103=1 lab plan)"

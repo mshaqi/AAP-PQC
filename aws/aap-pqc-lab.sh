@@ -45,6 +45,7 @@ RH_REGISTRY_AUTH='https://sso.redhat.com/auth/realms/rhcc/protocol/redhat-docker
 WIN_SSM=/aws/service/ami-windows-latest/Windows_Server-2025-English-Full-Base
 TOOLS_IP=10.50.1.11; RHEL_IP=10.50.1.12; GREEN_IP=10.50.1.13; WIN_IP=10.50.1.14; BIGIP_IP=10.50.1.20
 DEFAULT_GIT=https://github.com/mshaqi/AAP-PQC.git
+F5_LISTING=https://aws.amazon.com/marketplace/pp/prodview-lphsy6izllsmq   # F5 BIG-IP Virtual Edition - GOOD (PAYG, 25Mbps)
 
 B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; D=$'\e[2m'; O=$'\e[0m'
 [ -t 1 ] || { B=; G=; Y=; R=; D=; O=; }
@@ -349,13 +350,13 @@ rhel_newest() {  # the newest RHEL 10 pay-as-you-go image names in this region (
     --query 'Images[].Name' --output text 2>/dev/null | tr '\t' '\n' | { grep -vi beta || true; } | sort -V | tail -n 2 | tr '\n' ' ' || true
 }
 
-bigip_candidates() {  # F5 BIG-IP VE pay-as-you-go x86_64 images, 17.5.1 or later: <ami>\t<name>, best first
-  # Names look like "F5 BIGIP-17.5.1.2-0.0.5 PAYG-Best Plus 25Mbps-250916015527" (one product per bundle and
-  # throughput). Order: BEST 25Mbps first (the usual lab subscription), then other BEST, then any PAYG;
-  # newest release first in each. The Marketplace subscription decides which one actually launches.
+bigip_candidates() {  # bigip_candidates [PAYG|BYOL] : F5 BIG-IP VE x86_64 images, 17.5.1 or later: <product>\t<ami>\t<name>
+  # Names look like "F5 BIGIP-17.5.1.2-0.0.5 PAYG-Best Plus 25Mbps-250916015527" (one Marketplace product per bundle
+  # and throughput). Order: 25Mbps products first (BEST, GOOD, BETTER: the usual lab subscriptions), then the
+  # others; newest release first in each product. The Marketplace subscription decides which one launches.
   awsr ec2 describe-images --owners aws-marketplace \
-    --filters "Name=name,Values=F5 BIGIP-*PAYG*" "Name=architecture,Values=x86_64" "Name=state,Values=available" \
-    --query 'Images[].[CreationDate,ImageId,Name]' --output text \
+    --filters "Name=name,Values=F5 BIGIP-*${1:-PAYG}*" "Name=architecture,Values=x86_64" "Name=state,Values=available" \
+    --query 'Images[].[CreationDate,ImageId,Name,ProductCodes[0].ProductCodeId]' --output text \
     | python3 -c '
 import re, sys
 rows = []
@@ -363,18 +364,34 @@ for line in sys.stdin:
     p = line.rstrip("\n").split("\t")
     if len(p) < 3:
         continue
-    m = re.match(r"F5 BIGIP-(\d+(?:\.\d+){2,3})-", p[2])
+    m = re.match(r"F5 BIGIP-(\d+(?:\.\d+){2,3})-\S+ (.+)", p[2])
     if not m:
         continue
     v = tuple(int(x) for x in m.group(1).split("."))
     if v < (17, 5, 1):
         continue
-    n = p[2].lower()
-    rank = 0 if ("best" in n and "25mbps" in n) else (1 if "best" in n else 2)
-    rows.append((rank, tuple(-x for x in v), p[0], p[1], p[2]))
-rows.sort(key=lambda r: (r[0], r[1], [-ord(c) for c in r[2]]))
-for r in rows[:40]:
-    print("%s\t%s" % (r[3], r[4]))'
+    label = re.sub(r"-\d{9,}.*$", "", m.group(2))
+    code = p[3] if len(p) > 3 and p[3] not in ("", "None") else label.replace(" ", "_")
+    n = label.lower()
+    bundle = next((i for i, b in enumerate(("payg-best 25", "payg-good 25", "payg-better 25")) if n.startswith(b)), 9)
+    rows.append(((bundle, 0 if "25mbps" in n else 1, label, code), tuple(-x for x in v), [-ord(c) for c in p[0]], p[1], p[2]))
+rows.sort()
+for r in rows:
+    print("%s\t%s\t%s" % (r[0][3], r[3], r[4]))'
+}
+
+f5_licenses() {  # what AWS License Manager says this account got from the Marketplace for F5: name, status, end
+  aws --region us-east-1 license-manager list-received-licenses \
+    --query "Licenses[?contains(ProductName,'F5') || contains(ProductName,'BIG-IP')].[ProductName,Status,Validity.End]" --output text 2>/dev/null \
+    | python3 -c '
+import datetime, sys
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+for line in sys.stdin:
+    p = line.rstrip("\n").split("\t")
+    if len(p) < 2 or not p[0] or p[0] == "None":
+        continue
+    end = p[2] if len(p) > 2 and p[2] != "None" else ""
+    print("%s: %s%s" % (p[0], "EXPIRED" if end and end[:19] < now else p[1], ", ends " + end[:10] if end else ""))' || true
 }
 
 root_device() { awsr ec2 describe-images --image-ids "$1" --query 'Images[0].RootDeviceName' --output text; }
@@ -466,7 +483,7 @@ check_instance_types() {  # sandbox accounts can restrict instance types or laun
 }
 
 check_marketplace() {  # choose the BIG-IP image: 17.5.1+ that this account's Marketplace subscription can launch
-  local rows a t r name optin=0 notype=0 other="" denied=""
+  local rows p a t r name closed=" " tested=0 optin=0 notype=0 other="" denied="" held byol="" acct
   if [ "${PQC_SKIP_BIGIP:-}" = 1 ]; then
     BIGIP_AMI=""; BIGIP_TYPE=m5.xlarge
     warn "PQC_SKIP_BIGIP=1: building without the F5 BIG-IP (network platform). Run up again without it to add it later."
@@ -474,39 +491,57 @@ check_marketplace() {  # choose the BIG-IP image: 17.5.1+ that this account's Ma
   fi
   if stack_live && bigip_deployed; then BIGIP_TYPE="$(stack_param BigIpInstanceType)"; return 0; fi   # keep the existing one
   stack_live && info "adding the F5 BIG-IP to the running lab; the other machines stay as they are"
-  if [ -n "$BIGIP_AMI" ]; then rows="$BIGIP_AMI"$'\t'"(PQC_BIGIP_AMI)"
+  if [ -n "$BIGIP_AMI" ]; then rows="PQC_BIGIP_AMI"$'\t'"$BIGIP_AMI"$'\t'"(PQC_BIGIP_AMI)"
   else
     rows="$(bigip_candidates)"
     [ -n "$rows" ] || die "no F5 BIG-IP pay-as-you-go image with 17.5.1 or later in $REGION. Set PQC_BIGIP_AMI=ami-..."
+    info "testing which of the $(printf '%s\n' "$rows" | cut -f1 | sort -u | wc -l | tr -d ' ') F5 pay-as-you-go products this account can launch (up to a minute, nothing starts)"
   fi
-  for a in $(printf '%s\n' "$rows" | cut -f1); do
-    name="$(printf '%s\n' "$rows" | awk -F'\t' -v a="$a" '$1 == a { print $2; exit }')"
+  while IFS=$'\t' read -r p a name; do
+    case "$closed" in *" $p "*) continue ;; esac      # no subscription: other releases of this product need the same one
+    tested=$((tested + 1))
     for t in m5.xlarge m6i.xlarge c5.xlarge; do
-      r="$(mp_dry_run "$a" "$t")"
+      r="$(mp_dry_run "$a" "$t" </dev/null)"
       case "$r" in
         ok) BIGIP_AMI="$a"; BIGIP_TYPE="$t"; ok "F5 BIG-IP AMI: $a  $name"
             ok "F5 Marketplace subscription active (instance type $t)"; return 0 ;;
-        optin) optin=$((optin + 1)); break ;;
+        optin) optin=$((optin + 1)); closed="$closed$p "; break ;;
         type) notype=$((notype + 1)) ;;
         denied:*) [ -n "$denied" ] || denied="$t: ${r#denied:}" ;;
-        *) [ -n "$other" ] || other="$a $t ${r#other:}" ;;
+        *) [ -n "$other" ] || other="$a $t ${r#other:}"; break ;;
       esac
     done
-  done
+  done <<<"$rows"
   [ -n "$denied" ] && die "this account may not launch the F5 BIG-IP ($denied).
        Use an account that allows it, or build without the network platform: PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up"
-  if [ -n "$other" ]; then   # the dry run itself failed (permissions, throttling): fall back to the first image
-    BIGIP_AMI="$(printf '%s\n' "$rows" | head -n 1 | cut -f1)"; BIGIP_TYPE=m5.xlarge
+  if [ "$optin" = 0 ] && [ -n "$other" ]; then   # the dry run itself failed (permissions, throttling): fall back to the first image
+    BIGIP_AMI="$(printf '%s\n' "$rows" | head -n 1 | cut -f2)"; BIGIP_TYPE=m5.xlarge
     warn "could not dry-run the BIG-IP here ($other); using $BIGIP_AMI on $BIGIP_TYPE.
        If the launch fails, set PQC_BIGIP_AMI to the AMI ID your F5 subscription shows."
     return 0
   fi
-  [ "$optin" -gt 0 ] && die "this AWS account cannot launch any F5 BIG-IP pay-as-you-go image yet.
-       AWS Marketplace > Manage subscriptions: 'F5 BIG-IP Virtual Edition - BEST (PAYG, 25Mbps)' must be active
-       (or Discover products > search 'F5 BIG-IP Virtual Edition PAYG 25Mbps' > View purchase options > Subscribe).
-       Wait until it shows an agreement in Manage subscriptions (1-5 min), then run plan again.
-       A license shared from another AWS account only counts in the account it was granted to ($(awsr sts get-caller-identity --query Account --output text 2>/dev/null || echo this one) here).
-       Or build without the network platform: PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up"
+  if [ "$optin" -gt 0 ]; then
+    acct="$(awsr sts get-caller-identity --query Account --output text 2>/dev/null || echo 'this one')"
+    held="$(f5_licenses | sed 's/^/         - /')"
+    if [ -n "$held" ]; then held=$'\n'"$held"; else held=" none"; fi
+    while IFS=$'\t' read -r p a name; do   # a bring-your-own-license subscription also looks like "I have F5"
+      [ -n "$a" ] || continue
+      case "$closed" in *" $p "*) continue ;; esac
+      closed="$closed$p "
+      if [ "$(mp_dry_run "$a" m5.xlarge </dev/null)" = ok ]; then byol="$name"; break; fi
+    done <<<"$(bigip_candidates BYOL)"
+    die "AWS account $acct has no active F5 BIG-IP pay-as-you-go subscription ($tested products tested, all need one).
+       F5 licenses AWS lists for this account:$held${byol:+
+       It can launch the bring-your-own-license image ($byol), but that one
+       needs a license key from F5. This lab uses the pay-as-you-go product, which licenses itself.}
+       To fix it, signed in to the AWS console as account $acct:
+         1. open $F5_LISTING
+            (F5 BIG-IP Virtual Edition - GOOD, PAYG, 25Mbps: enough for this lab; BETTER and BEST work too)
+         2. View purchase options > Subscribe. Do not launch it there.
+         3. wait until AWS Marketplace > Manage subscriptions shows it (1-5 min), then: ./aws/aap-pqc-lab.sh plan
+       If AWS refuses the subscription, the owner of this account has to allow it (aws-marketplace:Subscribe).
+       Everything except the network platform works without it."
+  fi
   die "no F5 BIG-IP 17.5.1+ image here runs on m5.xlarge, m6i.xlarge or c5.xlarge in $REGION ($notype refused). Set PQC_BIGIP_AMI to another image."
 }
 

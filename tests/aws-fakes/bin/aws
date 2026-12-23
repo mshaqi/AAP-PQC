@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stateful fake AWS CLI for tests/test_aws_lab.sh. State: $SIM/aws.json, log: $SIM/aws.log.
-Knobs (env): NOT_SUBSCRIBED=1 (F5 Marketplace), DRYRUN_DENIED=1, SCP_DENY_TYPE=<type>, NO_DEFAULT_VPC=1, LOW_QUOTA=1, DEPLOY_FAIL=1, FAIL_CREDS=1, COPY_FAIL=1 (copy-image refused)."""
+Knobs (env): NOT_SUBSCRIBED=1 (F5 Marketplace), F5_PRODUCTS="code-paygood25mbps ..." (subscribed to these F5 products), F5_LICENSES="name;status;end|...", DRYRUN_DENIED=1, SCP_DENY_TYPE=<type>, NO_DEFAULT_VPC=1, LOW_QUOTA=1, DEPLOY_FAIL=1, FAIL_CREDS=1, COPY_FAIL=1 (copy-image refused)."""
 import fnmatch, json, os, re, sys
 
 SIM = os.environ["SIM"]
@@ -42,6 +42,15 @@ IMAGES_F5 = [
     ("2026-06-01T00:00:00.000Z", "ami-f5byol2110", "F5 BIGIP-21.1.0-0.0.12 BYOL-All Modules 1Boot Loc-260601101500"),
     ("2026-06-01T00:00:00.000Z", "ami-f5byolbest", "F5 BIGIP-21.1.0-0.0.12 BYOL-Best 25Mbps-260601101500"),
 ]
+# the real catalog has far more: other throughputs of BEST and BETTER, several releases each (they used to hide GOOD)
+for _b in ("Best", "Best Plus", "Better", "Good"):
+    for _t in ("25Mbps", "200Mbps", "1Gbps", "5Gbps"):
+        for _v in ("17.5.1", "17.5.1.2", "17.5.1.8", "21.0.0", "21.1.0"):
+            _n = "F5 BIGIP-%s-0.0.9 PAYG-%s %s-2606011015" % (_v, _b, _t)
+            if not any(_n[:_n.index(" PAYG")].split("-")[1] in r[2] and "PAYG-%s %s-" % (_b, _t) in r[2] for r in IMAGES_F5):
+                IMAGES_F5.append(("2026-05-01T00:00:00.000Z", "ami-x%s%s%s" % (_b.replace(" ", ""), _t, _v.replace(".", "")), _n + "99"))
+def f5_product(name):
+    return "code-" + re.sub(r"[^a-z0-9]", "", re.sub(r"-\d{9,}$", "", name.split(" ", 2)[2]).lower())
 SUBSCRIBED = {"ami-f5best1751", "ami-f5best1752", "ami-f5best2110", "ami-rhel103", "ami-rhel103ga", "ami-win2025"}
 OUTKEYS = {"AapInstanceId": "aap", "ToolsInstanceId": "tools", "RhelInstanceId": "rhel", "GreenInstanceId": "green",
            "WindowsInstanceId": "win", "BigIpInstanceId": "bigip"}
@@ -99,7 +108,7 @@ elif (svc, op) == ("ec2", "describe-images"):
         pat = next(a.split("Values=", 1)[1] for a in args if a.startswith("Name=name,Values="))
         for r in IMAGES_F5:
             if fnmatch.fnmatchcase(r[2], pat):
-                out(*r)
+                out(*r, f5_product(r[2]))
 elif (svc, op) == ("ec2", "describe-vpcs") and "is-default" in line:
     out("None" if os.environ.get("NO_DEFAULT_VPC") else "vpc-default1")
 elif (svc, op) == ("ec2", "describe-subnets"):
@@ -112,9 +121,15 @@ elif (svc, op) == ("ec2", "run-instances"):
             "User: arn:aws:iam::111122223333:user/hatem is not authorized to perform: ec2:RunInstances with an explicit deny in a service control policy")
     if os.environ.get("DRYRUN_DENIED"):
         err("An error occurred (UnauthorizedOperation) when calling the RunInstances operation: You are not authorized to perform this operation.")
+    _f5 = next((r for r in IMAGES_F5 if r[1] == opt("--image-id")), None)
+    if _f5 and f5_product(_f5[2]) in os.environ.get("F5_PRODUCTS", "").split():   # subscribed to these products instead
+        err("An error occurred (DryRunOperation) when calling the RunInstances operation: Request would have succeeded, but DryRun flag is set.")
     if (os.environ.get("NOT_SUBSCRIBED") and opt("--image-id").startswith("ami-f5")) or opt("--image-id") not in SUBSCRIBED:
         err("An error occurred (OptInRequired) when calling the RunInstances operation: In order to use this AWS Marketplace product you need to accept terms")
     err("An error occurred (DryRunOperation) when calling the RunInstances operation: Request would have succeeded, but DryRun flag is set.")
+elif (svc, op) == ("license-manager", "list-received-licenses"):
+    for row in filter(None, os.environ.get("F5_LICENSES", "").split("|")):
+        out(*row.split(";"))
 elif (svc, op) == ("service-quotas", "get-service-quota"):
     if opt("--quota-code") != "L-1216C47A": err("NoSuchResourceException")
     out("8.0" if os.environ.get("LOW_QUOTA") else "32.0")

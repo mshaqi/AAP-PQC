@@ -124,7 +124,7 @@ actually receives, the same run with the real `ansible.controller` modules again
 that enforces the AAP rules the configuration touches (set `PQC_CONTROLLER_COLLECTIONS` to a directory holding
 `ansible_collections/ansible/controller`, for example the upstream `awx_collection` built with its
 `tools/template_galaxy.yml -e collection_namespace=ansible -e collection_package=controller`), the parser/expression tests with Ansible's own
-templating, the build script against a fake AWS account (98 checks), an integration test that
+templating, the build script against a fake AWS account (102 checks), an integration test that
 issues the lab certificates with the real task files and probes OpenSSL 3.5 servers for every
 platform, validates every CBOM against the CycloneDX 1.6 schema, and runs the report playbook for all
 four platforms including the ML-DSA-87 signature check, and the whole network workflow (before state, reset,
