@@ -3,8 +3,9 @@ $ErrorActionPreference = 'Continue'
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $os = Get-CimInstance Win32_OperatingSystem
 
+# Get-TlsEccCurve emits its list as ONE object; ForEach-Object unrolls it into the group names
 $curves = @()
-try { $curves = @(Get-TlsEccCurve) } catch { $curves = @() }
+try { $curves = @(Get-TlsEccCurve | ForEach-Object { $_ }) } catch { $curves = @() }
 $hybrid = @($curves | Where-Object { $_ -match 'MLKEM' })
 $suites = @()
 try { $suites = @(Get-TlsCipherSuite | Select-Object -ExpandProperty Name) } catch { $suites = @() }

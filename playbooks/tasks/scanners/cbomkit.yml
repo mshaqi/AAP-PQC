@@ -74,7 +74,7 @@
     set -e
     d='{{ pqc_scan_dir }}/{{ pqc_run_key }}/{{ inventory_hostname }}/cbomkit'
     rm -rf "$d/material"; mkdir -p "$d/material"
-    for port in {{ pqc_bigip_vip_port }} 8443; do
+    for port in {{ pqc_bigip_vip_port }} {{ pqc_bigip_mgmt_port }}; do
       timeout 15 openssl s_client -connect {{ pqc_address }}:$port -showcerts </dev/null 2>/dev/null \
         | sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' > "$d/material/bigip-$port.pem" || true
     done

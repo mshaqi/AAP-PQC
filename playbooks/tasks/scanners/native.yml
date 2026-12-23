@@ -4,7 +4,7 @@
 - name: Native | TLS client matrix from the tools host
   pqc_tls_probe:
     host: "{{ pqc_address }}"
-    ports: "{{ [pqc_windows_tls_port] if pqc_platform == 'windows' else [443] }}"
+    ports: "{{ [pqc_windows_tls_port] if pqc_platform == 'windows' else ([pqc_bigip_vip_port] if pqc_platform == 'network' else [pqc_tls_port]) }}"
     probes: "{{ pqc_discovery_probes + [{'name': 'cnsa2-kex', 'groups': 'SecP384r1MLKEM1024'}] }}"
     timeout: "{{ pqc_probe_timeout }}"
   delegate_to: "{{ pqc_tools_host }}"

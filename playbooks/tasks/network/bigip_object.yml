@@ -1,6 +1,7 @@
 ---
 # Create or update one BIG-IP object over iControl REST (runs in the execution environment).
-#   vars: bigip_kind (e.g. ltm/cipher/rule), bigip_name, bigip_body (properties, without name)
+#   vars: bigip_kind (e.g. ltm/cipher/rule), bigip_name, bigip_body (properties, without name),
+#         bigip_create_only (true: leave an existing object alone; the pool and the virtual server never change)
 - name: "BIG-IP | read {{ bigip_kind }}/{{ bigip_name }}"
   ansible.builtin.uri:
     url: "{{ pqc_bigip_api }}/{{ bigip_kind }}/~Common~{{ bigip_name }}"
@@ -23,3 +24,4 @@
     body: "{{ bigip_body | combine({} if pqc_bigip_obj.status == 200 else {'name': bigip_name, 'partition': 'Common'}) }}"
     status_code: [200]
   changed_when: true
+  when: pqc_bigip_obj.status == 404 or not (bigip_create_only | default(false) | bool)

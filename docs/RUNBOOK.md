@@ -73,7 +73,16 @@ blocks an instance type or has no default VPC is caught here, not halfway throug
 **The F5 license must be in the account CloudShell uses.** The first `OK AWS identity` line shows that
 account. A license shared from another account, or seen while signed in to another account, does not count.
 No F5 in this account? Build everything else now with `PQC_SKIP_BIGIP=1 ./aws/aap-pqc-lab.sh up`; once the
-account can launch F5, `./aws/aap-pqc-lab.sh up` (without the flag) adds the BIG-IP to the running lab.
+account can launch F5, add it to the running lab:
+
+```bash
+./aws/aap-pqc-lab.sh plan      # must show an F5 BIG-IP image and "plan complete"; creates nothing
+./aws/aap-pqc-lab.sh up        # adds only the BIG-IP, then puts every target back in its "before" state
+./aws/aap-pqc-lab.sh run rhel  # first: the app server behind the BIG-IP must offer ML-KEM
+./aws/aap-pqc-lab.sh run network
+```
+
+The other machines are not rebuilt. It needs 4 more vCPUs (16 in total) and adds the BIG-IP's hourly cost.
 
 What happens, in order:
 
@@ -138,6 +147,9 @@ Or from CloudShell:
 ./aws/aap-pqc-lab.sh run network
 ./aws/aap-pqc-lab.sh run fips '{"pqc_scanner": "native"}'
 ```
+
+Run `rhel` before `network`: the network report reaches 100% only when the app server behind the BIG-IP
+offers ML-KEM too. Without it the clients' side is fixed and the BIG-IP to app server hop stays open (83%).
 
 Each run ends with the report URL. The talk track is in [DEMO-SCRIPT.md](DEMO-SCRIPT.md).
 

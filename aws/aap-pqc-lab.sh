@@ -234,6 +234,7 @@ PY
 }
 
 check_manifest() {  # before anything is created: AAP's installer only reads the manifest after 25 minutes
+  if stack_live && [ -z "${1:-}" ]; then return 0; fi   # existing lab: AAP keeps its own copy (install_aap checks if it still needs one)
   if [ "$AAP_MANIFEST" = none ]; then
     info "no manifest: after the install you activate AAP once in its subscription screen (up tells you when)"; return 0
   fi
@@ -384,6 +385,7 @@ pick_amis() {
     RHEL_AMI="$(stack_param RhelAmiId)"; WIN_AMI="$(stack_param WindowsAmiId)"; BIGIP_AMI="$(stack_param BigIpAmiId)"
     RHEL_ROOT="$(stack_param RhelRootDevice)"
     ok "existing lab: keeping its AMIs (a new AMI would rebuild the instances)"
+    bigip_deployed || BIGIP_AMI="${PQC_BIGIP_AMI:-}"   # no BIG-IP yet: check_marketplace picks one to add
   else
     if [ -n "${PQC_RHEL_AMI:-}" ]; then RHEL_AMI="$PQC_RHEL_AMI"
     else
@@ -470,7 +472,8 @@ check_marketplace() {  # choose the BIG-IP image: 17.5.1+ that this account's Ma
     warn "PQC_SKIP_BIGIP=1: building without the F5 BIG-IP (network platform). Run up again without it to add it later."
     return 0
   fi
-  if [ -n "$BIGIP_AMI" ] && stack_live; then BIGIP_TYPE="$(stack_param BigIpInstanceType)"; return 0; fi   # keep the existing one
+  if stack_live && bigip_deployed; then BIGIP_TYPE="$(stack_param BigIpInstanceType)"; return 0; fi   # keep the existing one
+  stack_live && info "adding the F5 BIG-IP to the running lab; the other machines stay as they are"
   if [ -n "$BIGIP_AMI" ]; then rows="$BIGIP_AMI"$'\t'"(PQC_BIGIP_AMI)"
   else
     rows="$(bigip_candidates)"
@@ -511,7 +514,7 @@ check_quota() {  # the lab needs 16 vCPUs (18 with the green image) of "Running 
   local need=16 q
   [ -n "$GREEN_AMI" ] && need=18
   [ -n "$BIGIP_AMI" ] || need=$((need - 4))
-  stack_live && return 0
+  if stack_live; then { [ -n "$BIGIP_AMI" ] && ! bigip_deployed; } || return 0; fi   # only a new machine needs quota
   q="$(awsr service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value --output text 2>/dev/null || true)"
   case "$q" in
     ''|None) warn "could not read the EC2 vCPU quota (L-1216C47A); the lab needs $need vCPUs of On-Demand Standard instances"; return 0 ;;
@@ -583,7 +586,10 @@ deploy_stack() {  # deploy_stack [reason]
       "RhelAmiId=$RHEL_AMI" "RhelRootDevice=$RHEL_ROOT" "GreenAmiId=$GREEN_AMI" "GreenRootDevice=$GREEN_ROOT" \
       "WindowsAmiId=$WIN_AMI" "BigIpAmiId=$BIGIP_AMI" "BigIpInstanceType=$BIGIP_TYPE" \
       "WindowsPassword=$WINDOWS_PASSWORD" "${TYPE_PARAMS[@]}" >/dev/null \
-    || die "stack deploy failed. CloudFormation console > $STACK > Events shows which resource and why."
+    || { awsr cloudformation describe-stack-events --stack-name "$STACK" \
+           --query "StackEvents[?contains(ResourceStatus,'_FAILED')].[LogicalResourceId,ResourceStatusReason]" --output text 2>/dev/null \
+           | head -4 | cut -c1-400 | sed 's/^/           /' || true
+         die "stack deploy failed (newest reasons above). A lab that was already running is unchanged."; }
   ok "stack $STACK: $(stack_status)"
 }
 
@@ -702,6 +708,7 @@ install_aap() {
   if [ "$st" = DONE ] && sshc pqc-aap "curl -ksf --max-time 10 https://aap.pqc.lab/api/gateway/v1/ping/ >/dev/null"; then
     ok "AAP 2.7 is already installed and answering"; return 0
   fi
+  [ "$st" = RUNNING ] || check_manifest now
   say "Installing Ansible Automation Platform 2.7 (containerized, growth topology). 25-40 minutes..."
   sshc pqc-aap 'mkdir -p ~/pqc && chmod 700 ~/pqc'
   scpc "$HERE/remote/aap-install.sh" "$HERE/remote/aap-casc.sh" pqc-aap:pqc/

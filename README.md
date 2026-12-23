@@ -55,7 +55,7 @@ git clone https://github.com/mshaqi/AAP-PQC.git && cd AAP-PQC
 | Workflows (surveyed) | `PQC \| E2E \| RHEL`, `PQC \| E2E \| RHEL FIPS+PIV`, `PQC \| E2E \| Windows`, `PQC \| E2E \| Network`, `PQC \| Lab \| Bootstrap` |
 | Job templates | 4 lab templates + 6 phases × 4 platforms: `1 Preflight`, `2 Discover`, `3 Scan`, `4 Remediate`, `5 Verify`, `6 Report` |
 | Survey questions | scanner (`native`, `cbomkit`, `sonar`, `all`), remediation mode (`apply`/`check`), profile (`nist`/`cnsa2`), FIPS hybrid-only (opt-in), TPA upload, strict verify, organization name |
-| Inventory `PQC Lab` | groups `tools`, `rhel_targets`, `fips_piv`, `windows`, `bigip`, `bigip_backends` |
+| Inventory `PQC Lab` | groups `tools`, `rhel_targets`, `fips_piv`, `windows`, `f5_bigip`, `bigip_backends` |
 | Credentials | Linux SSH (machine), Windows, BIG-IP API (iControl REST admin), Lab Secrets (SonarQube), TPA (OIDC), Galaxy, Red Hat registry; custom credential types inject secrets as environment variables, never into the repository |
 | Project / EE | this repository, `ee-supported-rhel9` from AAP 2.7 (BIG-IP is driven with `ansible.builtin.uri`, no extra collection) |
 
@@ -74,10 +74,17 @@ every node in a workflow run shares one evidence folder (`wf<workflow job id>`).
 
 ## Reports
 
-`https://<tools-ip>/reports/` lists every run. Each report shows before/after readiness per host,
-the outside-in proofs, the SSH view from a RHEL 10.3 admin client and from the AAP execution
-environment, the FIPS 140-3 panel, scanner results, links to every CBOM (`*.cdx.json`) and the
-signed evidence pack. An auditor checks the pack with:
+`https://<tools-ip>/reports/` lists every run. Each report opens with the before and after score, then shows:
+
+- **Before and after**: every check side by side, with the value found and the value now.
+- **What each client gets**: the key exchange a modern, post-quantum, browser-style and older client
+  negotiated, plus SSH from a RHEL 10.3 admin client and from the AAP execution environment.
+- **FIPS 140-3**: mode, policy and published module validation, and a table of every algorithm the
+  server used with its FIPS status and the reason.
+- **Proofs**, what was fixed and what is left. Scanner results, CBOMs (`*.cdx.json`) and the signed
+  evidence pack are under Technical details.
+
+An auditor checks the pack with:
 
 ```bash
 cd evidence && sha256sum -c MANIFEST.sha256 && \
@@ -87,8 +94,9 @@ openssl pkeyutl -verify -rawin -pubin -inkey signing.pub.pem -in MANIFEST.sha256
 ## FIPS 140-3, stated carefully
 
 The report and the CBOMs never claim more than the published CMVP record supports
-(`playbooks/vars/fips_cmvp.yml`, as of 2026-12-21): RHEL 9's OpenSSL module has an Active certificate
-(#5573); RHEL 10 modules are in process. ML-KEM and ML-DSA are NIST-approved algorithms (FIPS 203/204)
+(`playbooks/vars/fips_cmvp.yml`, each entry has its date): RHEL 9's OpenSSL module has an Active certificate
+(#5573); RHEL 10 modules are in process. The lab claims no validation for the Windows and BIG-IP images.
+Microsoft lists no ML-KEM group as available in the Windows FIPS mode. ML-KEM and ML-DSA are NIST-approved algorithms (FIPS 203/204)
 but are outside those validated module boundaries, so CBOM `certificationLevel` is `none` for them even
 on a FIPS host. In FIPS mode RHEL negotiates the NIST-curve hybrids (SecP256r1MLKEM768,
 SecP384r1MLKEM1024, mlkem768nistp256-sha256); X25519 hybrids are refused, which the demo shows.
@@ -116,10 +124,12 @@ actually receives, the same run with the real `ansible.controller` modules again
 that enforces the AAP rules the configuration touches (set `PQC_CONTROLLER_COLLECTIONS` to a directory holding
 `ansible_collections/ansible/controller`, for example the upstream `awx_collection` built with its
 `tools/template_galaxy.yml -e collection_namespace=ansible -e collection_package=controller`), the parser/expression tests with Ansible's own
-templating, the build script against a fake AWS account (94 checks), and an integration test that
+templating, the build script against a fake AWS account (98 checks), an integration test that
 issues the lab certificates with the real task files and probes OpenSSL 3.5 servers for every
 platform, validates every CBOM against the CycloneDX 1.6 schema, and runs the report playbook for all
-four platforms including the ML-DSA-87 signature check.
+four platforms including the ML-DSA-87 signature check, and the whole network workflow (before state, reset,
+six phases, check mode, BIG-IP 17.5.1 and 21.1, a BIG-IP that is not ready, too old or has another password)
+with the real playbooks against a stand-in BIG-IP that serves iControl REST and hybrid TLS.
 
 Before building, `./aws/aap-pqc-lab.sh plan` checks the parts of AWS that tests cannot: your account's
 AMIs, F5 subscription and vCPU quota. What only a live run can confirm: the AAP installer on a

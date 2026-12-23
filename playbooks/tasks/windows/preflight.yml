@@ -10,7 +10,7 @@
       $Ansible.Changed = $false
       $Ansible.Result = [ordered]@{
         caption = (Get-CimInstance Win32_OperatingSystem).Caption; build = [int]$cv.CurrentBuild; ubr = [int]$cv.UBR
-        curves = @(try { Get-TlsEccCurve } catch { @() }); iis = [bool](Get-Service W3SVC -ErrorAction SilentlyContinue)
+        curves = @(try { Get-TlsEccCurve | ForEach-Object { $_ } } catch { @() }); iis = [bool](Get-Service W3SVC -ErrorAction SilentlyContinue)
         tlscmd = [bool](Get-Command Enable-TlsEccCurve -ErrorAction SilentlyContinue) }
   register: pqc_wpf
 

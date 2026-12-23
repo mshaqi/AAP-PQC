@@ -1,7 +1,8 @@
 # AAP-PQC: turn on hybrid ML-KEM key exchange in Schannel (TLS 1.3), hybrid groups first.
 param([string[]]$Groups, [bool]$CheckOnly = $false)
 $ErrorActionPreference = 'Stop'
-$before = @(Get-TlsEccCurve)
+# Get-TlsEccCurve emits its list as ONE object; ForEach-Object unrolls it into the group names
+$before = @(Get-TlsEccCurve | ForEach-Object { $_ })
 $want = $true
 for ($i = 0; $i -lt $Groups.Count; $i++) {
     if ($before.Count -le $i -or $before[$i] -ne $Groups[$i]) { $want = $false }
@@ -26,4 +27,4 @@ if ($changed -and (Get-Service W3SVC -ErrorAction SilentlyContinue)) {
     & iisreset.exe /restart | Out-Null
 }
 $Ansible.Changed = $changed
-$Ansible.Result = [ordered]@{ before = $before; after = @(Get-TlsEccCurve); already_ok = $want; check_only = $CheckOnly }
+$Ansible.Result = [ordered]@{ before = $before; after = @(Get-TlsEccCurve | ForEach-Object { $_ }); already_ok = $want; check_only = $CheckOnly }

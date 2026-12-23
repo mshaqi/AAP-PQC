@@ -22,4 +22,5 @@ step "config as code, real modules" python3 tests/test_casc_real.py   # PQC_CONT
 step "parsers and expressions"     python3 tests/test_expressions.py
 step "AWS build script (fake AWS)" bash tests/test_aws_lab.sh
 step "integration (OpenSSL 3.5)"   python3 tests/test_integration.py
+step "network end to end (BIG-IP)" python3 tests/test_network_e2e.py   # PQC_TEST_SSH=1 as root: over real SSH
 exit $rc

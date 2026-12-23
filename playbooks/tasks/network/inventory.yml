@@ -17,7 +17,7 @@
 - name: Inventory | management HTTPS (8443) for the report
   pqc_tls_probe:
     host: "{{ pqc_address }}"
-    ports: [8443]
+    ports: ["{{ pqc_bigip_mgmt_port }}"]
     probes: [{name: default-client}]
     timeout: "{{ pqc_probe_timeout }}"
   delegate_to: "{{ pqc_tools_host }}"

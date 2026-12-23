@@ -188,7 +188,16 @@ echo "[lab] without the BIG-IP, then adding it"
 world; init >/dev/null
 out="$(PQC_SKIP_BIGIP=1 lab up)"
 check "PQC_SKIP_BIGIP=1 up: READY with 4 machines, no BIG-IP" 'grep -q "RESULT: READY" <<<"$out" && grep -q "Instances running .*4 of 4" <<<"$out" && ! grep -q "BIG-IP GUI" <<<"$out" && python3 -c "import json;assert json.load(open(\"$SIM/last-secrets.json\"))[\"pqc_bigip_deployed\"] is False"'
+out="$(LOW_QUOTA=1 lab plan)"
+check "adding it to a running lab: vCPU quota checked first" 'grep -q "adding the F5 BIG-IP to the running lab" <<<"$out" && grep -q "the lab needs 16" <<<"$out" && grep -q "Request increase" <<<"$out"'
+out="$(PQC_BIGIP_AMI=ami-f5best1752 lab plan)"
+check "PQC_BIGIP_AMI also counts on a running lab"           'grep -q "F5 BIG-IP   ami-f5best1752 on m5.xlarge" <<<"$out" && grep -q "plan complete" <<<"$out"'
+out="$(DEPLOY_FAIL=1 lab up)"
+check "a refused BIG-IP launch shows AWS's reason"           'grep -q "BigIpInstance.*simulated failure" <<<"$out" && grep -q "already running is unchanged" <<<"$out" && ! grep -q "RESULT: READY" <<<"$out"'
+mv "$HOME/manifest_aap.zip" "$ROOT/kept.zip"
 out="$(lab up)"
+check "a running lab does not need the manifest file again"  'grep -q "RESULT: READY" <<<"$out" && ! grep -q "cannot activate AAP" <<<"$out"'
+mv "$ROOT/kept.zip" "$HOME/manifest_aap.zip"
 check "up again without the flag adds the BIG-IP"            'grep -q "F5 BIG-IP AMI: ami-f5best2110" <<<"$out" && grep -q "BIG-IP admin password set" <<<"$out" && grep -q "Instances running .*5 of 5" <<<"$out" && grep -q "BIG-IP GUI        https://198.51.100.20:8443/" <<<"$out" && python3 -c "import json;assert json.load(open(\"$SIM/last-secrets.json\"))[\"pqc_bigip_deployed\"] is True"'
 
 echo "[lab] failures are explained"

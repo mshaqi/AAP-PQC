@@ -26,16 +26,16 @@ pqc_fips_cmvp:
     source: https://access.redhat.com/compliance/fips
     note: "The Red Hat FIPS page lists every RHEL 10.2 module as TBD. Post-quantum algorithms are in the default provider, not the fips provider (KB 7119430)."
   windows-2025:
-    module: "Microsoft Windows Server 2025 - SymCrypt / CNG"
-    status: "Check Microsoft's FIPS 140 validation list"
-    certificate: null
-    as_of: "2026-12-21"
-    source: https://learn.microsoft.com/windows/security/security-foundations/certification/fips-140-validation
-    note: "The lab does not claim a validation status for Windows; confirm on the Microsoft page."
-  bigip:
-    module: "F5 BIG-IP (TMOS) cryptographic modules"
-    status: "Check NIST CMVP (vendor F5)"
+    module: "Microsoft Windows - Cryptographic Primitives Library (CNG)"
+    status: "Not claimed for this build"
     certificate: null
     as_of: "2026-12-22"
-    source: https://csrc.nist.gov/projects/cryptographic-module-validation-program/validated-modules/search
-    note: "The lab does not claim a validation status for this BIG-IP VE image. FIPS 140 compliance mode on BIG-IP VE needs the FIPS add-on license; the hybrid ML-KEM groups are outside any validated boundary today."
+    source: https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5410
+    note: "NIST certificate #5410 (Active, FIPS 140-3 level 1) covers a Windows CNG module. Check its security policy for the exact Windows builds. Its approved algorithms do not include ML-KEM or ML-DSA."
+  bigip:
+    module: "F5 Cryptographic Module for BIG-IP (Virtual Edition)"
+    status: "Not claimed for this image"
+    certificate: null
+    as_of: "2026-12-23"
+    source: https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5299
+    note: "NIST certificate #5299 (Active, FIPS 140-3 level 1) covers a BIG-IP VE module. Using it needs the FIPS add-on license and a version it was tested on. Its approved algorithms do not include ML-KEM, ML-DSA or X25519."

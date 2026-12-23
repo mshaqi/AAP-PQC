@@ -19,6 +19,7 @@ import copy
 import glob
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -174,6 +175,7 @@ def main():
                        "-groups", "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:secp256r1:secp384r1"],
         "fips-before": ["-cert", cert("fips-piv", "rsa")[0], "-key", cert("fips-piv", "rsa")[1], "-groups", "secp256r1:secp384r1"],
         "fips-after": ["-cert", cert("fips-piv", "ecdsa")[0], "-key", cert("fips-piv", "ecdsa")[1],
+                       "-dcert", cert("fips-piv", "rsa")[0], "-dkey", cert("fips-piv", "rsa")[1],
                        "-groups", "SecP256r1MLKEM768:SecP384r1MLKEM1024:secp256r1:secp384r1"],
         "win-before": ["-cert", cert("win2025", "rsa")[0], "-key", cert("win2025", "rsa")[1], "-groups", "X25519:secp256r1:secp384r1"],
         "win-after": ["-cert", cert("win2025", "rsa")[0], "-key", cert("win2025", "rsa")[1],
@@ -277,6 +279,11 @@ def main():
         wsum_b = flt.pqc_win_assess(win_b, w_before_v, wm("before"))
         wsum_a = flt.pqc_win_assess(win_a, w_after_v, wm("after"))
         check(wsum_b["score"] < wsum_a["score"] == 100, "Windows score %s%% -> %s%%" % (wsum_b["score"], wsum_a["score"]))
+        one = P.win_discovery("after")  # what the lab's Windows Server 2025 returned: six names in one string
+        one["schannel"]["curves_enabled"] = one["schannel"]["hybrid_enabled"] = [" ".join(one["schannel"]["curves_enabled"])]
+        w1 = flt.pqc_win_assess(one, w_after_v, wm("after"))
+        check(w1["score"] == 100 and w1["windows"]["first_curve"] == "X25519_MLKEM768" and len(w1["windows"]["hybrid_enabled"]) == 3,
+              "Windows groups returned as one string: still read as names, score %s%%" % w1["score"])
         wr = {p["id"]: p["result"] for p in flt.pqc_win_proofs(w_after_v, win_a, wm("after"))}
         check(wr == {"tls-pq-kex": "pass", "tls-x25519-hybrid": "pass", "tls-legacy": "pass", "tls-pq-auth": "info"}, "Windows proofs: %s" % wr)
         wrb = {p["id"]: p["result"] for p in flt.pqc_win_proofs(w_before_v, win_b, wm("before"))}
@@ -356,6 +363,9 @@ def main():
 
         print("\n[5] Report playbook for all four platforms (tools host = this machine)")
         panel_off = flt.pqc_fips_panel(P.fips_raw(False), cmvp, "rhel-10")
+        win_panel = flt.pqc_fips_panel({"fips_enabled": "0", "policy": "Windows FIPS policy off"}, cmvp, "windows-2025")
+        net_panel = flt.pqc_fips_panel({"fips_enabled": "0", "policy": "FIPS 140 compliance off"}, cmvp, "bigip")
+        f_ssh_b, f_ssh_a, f_ee = P.ssh_multi("ecdh-sha2-nistp256"), ssh_multi["RHEL 10.3 admin client"], ssh_multi["AAP execution environment"]
         run_dir = work + "/srv/pqc/runs/wf4242"
         docs = {
             "rhel": {"rhel10": {"preflight": P.preflight("rhel10"), "before.summary": P.with_views(sum_b, panel_off, ssh_b),
@@ -366,15 +376,18 @@ def main():
                                 "after.cbom": boms["rhel after"],
                                 "proofs": flt.pqc_proofs(r_after_v, ssh_a, s_a, meta("rhel10", "after"))}},
             "fips": {"fips-piv": {"preflight": P.preflight("fips-piv"),
-                                  "before.summary": P.with_views(flt.pqc_assess(P.rhel_scan("before", fips=True), f_before_v, ssh_b, meta("fips-piv", "before")), panel, ssh_b),
-                                  "after.summary": P.with_views(flt.pqc_assess(P.rhel_scan("after", fips=True), f_after_v, ssh_a, meta("fips-piv", "after")), panel, ssh_a),
+                                  "before.summary": P.with_views(flt.pqc_assess(P.rhel_scan("before", fips=True), f_before_v, f_ssh_b, meta("fips-piv", "before")), panel, f_ssh_b),
+                                  "after.summary": P.with_views(flt.pqc_assess(P.rhel_scan("after", fips=True), f_after_v, f_ssh_a, meta("fips-piv", "after")), panel, f_ssh_a, f_ee),
                                   "after.cbom": boms["fips after"], "proofs": fp}},
-            "windows": {"win2025": {"preflight": P.preflight("win2025"), "before.summary": dict(wsum_b, fips_panel=None),
-                                    "after.summary": wsum_a, "after.cbom": boms["windows after"],
+            "windows": {"win2025": {"preflight": P.preflight("win2025"), "before.summary": dict(wsum_b, fips_panel=win_panel),
+                                    "after.summary": dict(wsum_a, fips_panel=win_panel), "after.cbom": boms["windows after"],
                                     "proofs": flt.pqc_win_proofs(w_after_v, win_a, wm("after"))}},
-            "network": {"bigip": {"preflight": P.preflight("bigip"), "before.summary": nsum_b, "after.summary": nsum_a,
+            "network": {"bigip": {"preflight": P.preflight("bigip"), "before.summary": dict(nsum_b, fips_panel=net_panel), "after.summary": dict(nsum_a, fips_panel=net_panel),
                                   "after.cbom": boms["network after"], "proofs": flt.pqc_net_proofs(n_1751, bf_a, be_a, nm("after"))}},
         }
+        for (plat, host), (tb, ta) in {("rhel", "rhel10"): (r_before, r_after_v), ("fips", "fips-piv"): (f_before_v, f_after_v),
+                                       ("windows", "win2025"): (w_before_v, w_after_v), ("network", "bigip"): (n_before, n_1751)}.items():
+            docs[plat][host].update({"before.raw": {"tls": tb}, "after.raw": {"tls": ta}})
         for plat, hosts in docs.items():
             for host, items in hosts.items():
                 d = os.path.join(run_dir, plat, host)
@@ -389,6 +402,12 @@ def main():
             html = open(outd + "/index.html").read() if os.path.exists(outd + "/index.html") else ""
             bad = [t for t in ("{{", "Undefined", "AnsibleUndefined", ">None<", "Traceback") if t in html]
             check(len(html) > 3000 and not bad, "%s report: %d bytes, no template leftovers %s" % (plat, len(html), bad))
+            want = {"rhel": ["DEFAULT:NO-PQ", "Not in FIPS mode", "ML-DSA-65", "curve25519-sha256", "mlkem768x25519-sha256"],
+                    "fips": ["FIPS mode is on", "Works in FIPS mode", "SecP256r1MLKEM768", "expected in FIPS mode", "Login with the PIV token"],
+                    "windows": ["FIPS mode is off", "Microsoft lists no ML-KEM group", "X25519_MLKEM768"],
+                    "network": ["Outside the FIPS module", "1 high-risk finding", "BIG-IP to the app server"]}[plat]
+            miss = [t for t in ["<h2>Before and after</h2>", "<h2>What each client gets</h2>", "<h2>FIPS 140-3</h2>", ">Fixed<"] + want if t not in html]
+            check(not miss and "NULL" not in outside_pre(html), "%s report shows before, after and FIPS 140-3%s" % (plat, "" if not miss else ": missing %s" % miss))
             meta_j = json.load(open(outd + "/meta.json")) if os.path.exists(outd + "/meta.json") else {}
             check(meta_j.get("run") == "wf4242" and meta_j.get("platform") == plat and meta_j.get("after") == 100,
                   "%s meta.json: run wf4242, after score %s" % (plat, meta_j.get("after")))
@@ -404,9 +423,9 @@ def main():
             if plat == "rhel":
                 check(os.path.exists(outd + "/rhel10.cbom.merged.cdx.json") and "cbomkit-theia" in open(outd + "/rhel10.cbom.merged.cdx.json").read(),
                       "rhel: merged CBOM published next to the report")
-                check("FIPS 140-3" in html or "FIPS" in html, "rhel report has the FIPS 140-3 panel")
         idx = open(work + "/www/reports/index.html").read() if os.path.exists(work + "/www/reports/index.html") else ""
         check(all(("wf4242/%s/" % p) in idx for p in docs), "reports index links all four platform reports")
+        partial_reports(flt, docs)
         # tamper check: change one evidence byte, the manifest must catch it
         target = glob.glob(work + "/www/reports/wf4242/rhel/evidence/rhel10/after.summary.json")[0]
         open(target, "a").write(" ")
@@ -416,6 +435,39 @@ def main():
         for p in procs:
             p.terminate()
     return finish(work, args)
+
+
+def outside_pre(html):
+    """The page without its raw evidence blocks (OpenSSL's own output may say <NULL> there)."""
+    return re.sub(r"<pre>.*?</pre>", "", html, flags=re.S)
+
+
+def partial_reports(flt, docs):
+    """The page with evidence missing: discover only, a run without raw probes or FIPS data, a failed check, check mode."""
+    import jinja2
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(os.path.join(PB, "templates")), undefined=jinja2.StrictUndefined, trim_blocks=True)
+    tpl = env.get_template("report.html.j2")
+    meta = {"title": "t", "org": "o", "platform": "rhel", "platform_label": "l", "run": "r", "profile": "nist", "scanner": "all",
+            "kit": "k", "generated_at": "2026-12-23T00:00:00Z", "evidence": {}}
+
+    def page(**kw):
+        host = dict({"name": "h", "before": None, "after": None, "current": None, "proofs": [], "preflight": None, "remediate": None, "scan": None,
+                     "cbom_stats": {}, "fips": None, "files": [], "before_tls": {}, "after_tls": {}}, **kw)
+        host["current"] = host["after"] or host["before"]
+        return tpl.render(model=flt.pqc_platform_model([host], meta))
+
+    for plat, hosts in docs.items():
+        d = next(iter(hosts.values()))
+        b, a, tb, ta = d["before.summary"], d["after.summary"], d["before.raw"]["tls"], d["after.raw"]["tls"]
+        bare = lambda x: {k: v for k, v in x.items() if k not in ("fips_panel", "ssh_views", "windows", "bigip")}  # noqa: E731
+        worse = dict(a, checks=[dict(c, result="fail") for c in a["checks"]], score=0)
+        pages = {"discover only": page(before=b, before_tls=tb), "nothing yet": page(), "after only": page(after=a, after_tls=ta, proofs=d["proofs"]),
+                 "no raw or FIPS data": page(before=bare(b), after=bare(a)), "check mode": page(before=b, after=b, remediate={"mode": "check"}),
+                 "still failing": page(before=b, after=worse, before_tls=tb, after_tls=ta)}
+        want = {"discover only": "nothing has been remediated yet", "nothing yet": "Inventory only", "after only": "<span>After</span>",
+                "no raw or FIPS data": "Before and after", "check mode": "nothing was changed", "still failing": "still open after remediation"}
+        bad = [k for k, h in pages.items() if want[k] not in h or ">None<" in h or "NULL" in outside_pre(h)]
+        check(not bad, "%s report with partial evidence: %s%s" % (plat, ", ".join(pages), "" if not bad else "; wrong: %s" % bad))
 
 
 def finish(work, args):

@@ -30,12 +30,14 @@
              tmOptions: [dont-insert-empty-fragments]}
     - kind: ltm/pool
       name: "{{ pqc_bigip_names.pool }}"
+      create_only: true
       body:
         members:
           - name: "{{ hostvars[pqc_bigip_backend].ansible_host }}:{{ pqc_bigip_backend_port }}"
             address: "{{ hostvars[pqc_bigip_backend].ansible_host }}"
     - kind: ltm/virtual
       name: "{{ pqc_bigip_names.virtual }}"
+      create_only: true
       # single-NIC BIG-IP VE: listen on any address of the box (F5 lab pattern), all VLANs
       body:
         destination: "/Common/0.0.0.0:{{ pqc_bigip_vip_port }}"
@@ -55,6 +57,7 @@
     bigip_kind: "{{ obj.kind }}"
     bigip_name: "{{ obj.name }}"
     bigip_body: "{{ obj.body }}"
+    bigip_create_only: "{{ obj.create_only | default(false) }}"
 
 - name: Before | save
   ansible.builtin.include_tasks: bigip_save.yml

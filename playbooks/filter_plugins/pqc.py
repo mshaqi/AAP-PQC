@@ -1070,6 +1070,16 @@ def _aslist(value):
     return [v for v in str(value).replace(",", " ").split() if v]
 
 
+def _win_schannel(win):
+    """Schannel facts with the group lists as plain names, also when Windows returned them nested or
+    flattened to one "a b c" string (Get-TlsEccCurve emits its list as a single object)."""
+    sch = dict((win or {}).get("schannel") or {})
+    for k in ("curves_enabled", "hybrid_enabled"):
+        sch[k] = " ".join(_aslist(sch.get(k))).split()
+    sch["hybrid_enabled"] = [c for c in sch["hybrid_enabled"] if "MLKEM" in c.upper()]
+    return sch
+
+
 def pqc_win_assess(win, tls=None, meta=None):
     """Windows Server 2025: Schannel hybrid ML-KEM, CNG PQC, certificates, FIPS policy."""
     meta = meta or {}
@@ -1077,7 +1087,7 @@ def pqc_win_assess(win, tls=None, meta=None):
     osi = win.get("os") or {}
     host = meta.get("host") or osi.get("hostname") or "windows"
     s = _base_summary(host, "windows", "%s %s.%s" % (osi.get("caption") or "Windows", osi.get("build") or "?", osi.get("ubr") or "?"), meta)
-    sch = win.get("schannel") or {}
+    sch = _win_schannel(win)
     s["fips"] = _truthy(win.get("fips_policy"))
     s["policy"] = {"current": "Schannel groups: " + ", ".join((sch.get("curves_enabled") or [])[:4]),
                    "pq_active": bool(sch.get("hybrid_enabled")), "recommendation": {}}
@@ -1131,7 +1141,7 @@ def pqc_win_cbom(win, tls=None, meta=None):
     host = meta.get("host") or "windows"
     bom = _Bom()
     obs = "%s/%s" % (KIT_NAME, "windows-discovery")
-    sch = win.get("schannel") or {}
+    sch = _win_schannel(win)
     for name in sch.get("curves_enabled") or []:
         norm = {"X25519_MLKEM768": "X25519MLKEM768", "SecP256r1_MLKEM768": "SecP256r1MLKEM768",
                 "SecP384r1_MLKEM1024": "SecP384r1MLKEM1024", "curve25519": "X25519", "NistP256": "secp256r1",
@@ -1588,10 +1598,265 @@ def pqc_fips_proofs(tls, ssh_multi=None, piv=None, fips=None, meta=None):
     return out
 
 
+# --- report view: before/after rows, clients, FIPS 140-3 -----------------------------------
+_CHECK_TEXT = {
+    "policy": ("System crypto policy", "One system-wide switch that decides which algorithms every service may use."),
+    "tls_kex": ("HTTPS key exchange", "Protects recorded traffic from being decrypted later by a quantum computer."),
+    "tls_identity": ("Server certificate for post-quantum clients", "Stops a quantum computer from impersonating the server."),
+    "ssh_kex": ("SSH key exchange (the Ansible channel)", "Protects admin and automation sessions."),
+    "win_update": ("Windows update level", "Hybrid ML-KEM in Windows TLS needs the July 2026 update or later."),
+    "schannel_hybrid": ("Windows TLS group order", "The first group Windows offers should be a hybrid one."),
+    "cng_pqc": ("Post-quantum algorithms for applications", "Windows exposes ML-KEM and ML-DSA to apps through CNG."),
+    "bigip_release": ("BIG-IP release", "Hybrid ML-KEM for TLS 1.3 needs 17.5.1 or later."),
+    "vip_config": ("Virtual server cipher rule", "The first group the BIG-IP offers should be a hybrid one."),
+    "client_side": ("Clients to BIG-IP", "Protects recorded client traffic from being decrypted later."),
+    "legacy_ok": ("Older clients", "Clients without post-quantum support must still connect."),
+    "server_side": ("BIG-IP to the app server", "The second hop needs protection too."),
+    "traffic": ("Application traffic", "Requests still reach the app through the virtual server."),
+}
+_CLIENT_ROLES = [
+    ("Modern client (RHEL 10.3, OpenSSL 3.5)", ("default-client", "default"), False),
+    ("Post-quantum client (hybrid groups only)", ("pq-client", "pq-kex"), False),
+    ("Browser-style client (X25519MLKEM768 only)", ("x25519-hybrid-client",), False),
+    ("FIPS-style client (NIST-curve hybrids)", ("nist-hybrid-client", "pq-kex-fips"), False),
+    ("Older client (classical only)", ("legacy-client", "classical"), True),
+]
+_NIST_HYBRIDS = {"SecP256r1MLKEM768": "P-256", "mlkem768nistp256-sha256": "P-256",
+                 "SecP384r1MLKEM1024": "P-384", "mlkem1024nistp384-sha384": "P-384"}
+
+
+def pqc_fips_class(name, pqc_in_module=False, platform="rhel"):
+    """(code, short status, reason) of one algorithm for FIPS 140-3.
+    RHEL 10: FIPS mode offers only the hybrids built on NIST curves (Red Hat KB 7119430).
+    Windows: Microsoft's "TLS supported groups" page lists every ML-KEM group and curve25519 as not available in
+    the legacy FIPS mode. BIG-IP VE: certificate #5299 lists neither ML-KEM nor X25519."""
+    name = str(name or "")
+    hybrid = name in HYBRID_GROUPS or name in PQ_SSH_KEX
+    if hybrid and platform == "windows":
+        return ("no", "Not in FIPS mode", "Microsoft lists no ML-KEM group as available in the Windows FIPS mode.")
+    if hybrid and platform == "network":
+        return ("no", "Outside the FIPS module", "The BIG-IP VE certificate does not list ML-KEM%s." % ("" if name in _NIST_HYBRIDS else " or X25519"))
+    if name in _NIST_HYBRIDS:
+        if pqc_in_module:
+            return ("yes", "Approved", "Both halves come from the FIPS module.")
+        return ("partly", "Works in FIPS mode", "The %s half is FIPS-approved. The ML-KEM half adds quantum protection but is not in a validated module yet." % _NIST_HYBRIDS[name])
+    if hybrid:
+        return ("no", "Not in FIPS mode", "X25519 is not a FIPS-approved curve, so RHEL leaves this hybrid out of FIPS mode. The NIST-curve hybrids work instead.")
+    if name.startswith(("ML-KEM", "ML-DSA", "SLH-DSA")) and "+" not in name:
+        std = "FIPS 203" if name.startswith("ML-KEM") else ("FIPS 204" if name.startswith("ML-DSA") else "FIPS 205")
+        if pqc_in_module:
+            return ("yes", "Approved", "%s, in the FIPS module." % std)
+        return ("partly", "Standard yes, module not yet", "%s is a NIST standard, but the validated module does not include it yet." % std)
+    if fips_approved(name):
+        return ("yes", "Approved", "A quantum computer could break it. That is a separate problem from FIPS."
+                if alg_status(name) == "quantum-vulnerable" else "Also strong against quantum attacks.")
+    return ("no", "Not approved", "X25519 is not a FIPS-approved curve." if "25519" in name else "Not on the FIPS-approved list.")
+
+
+def _fips_off_text(platform, blocked):
+    if platform == "windows":
+        return ("Microsoft lists no ML-KEM group as available in the Windows FIPS mode, so turning it on would bring HTTPS back to "
+                "classical key exchange. Microsoft also no longer recommends that setting.")
+    if platform == "network":
+        return "The hybrid key exchange on the virtual server is outside any validated BIG-IP module today."
+    if not blocked:
+        return ""
+    return "In FIPS mode this server would stop using %s. The NIST-curve hybrids would take over." % _and(blocked)
+
+
+def _and(items):
+    items = list(items)
+    return items[0] if len(items) == 1 else "%s and %s" % (", ".join(items[:-1]), items[-1])
+
+
+def _pick_endpoint(tls, port=None):
+    eps = [e for e in _endpoints(tls) if e.get("speaks_tls")]
+    return next((e for e in eps if port and e.get("port") == port), eps[0] if eps else None)
+
+
+def _seen(value):
+    """OpenSSL prints <NULL> when no group was agreed; say what that means."""
+    return re.sub(r"<NULL>( / -)?", "refused, no common algorithm", str(value or "-"))
+
+
+def _check_value(check, summary, ep):
+    text = str((check or {}).get("detail") or "")
+    host = str((summary or {}).get("host") or "")
+    if host:
+        text = re.sub(r"%s:\d+ " % re.escape(host), "", text)
+    text = re.sub(r"^(enabled: |dh-groups )", "", text)
+    if check.get("id") == "schannel_hybrid":
+        names = text.replace(",", " ").split()
+        text = ", ".join(names[:3]) + (" + %d more" % (len(names) - 3) if len(names) > 3 else "")
+    if check.get("id") == "cng_pqc":
+        text = "Available" if check.get("result") == "pass" else "Missing"
+    if check.get("id") == "client_side" and ep:
+        text = (_probe(ep, "default-client", "default") or {}).get("group") or text
+    if check.get("id") == "tls_identity" and check.get("result") == "na":
+        text = "No post-quantum certificate yet"
+    if check.get("id") == "tls_kex" and ep and check.get("result") == "pass":
+        dflt = (_probe(ep, "default-client", "default") or {}).get("group")
+        pq = (_probe(ep, "pq-client", "pq-kex") or {}).get("group")
+        if pq and dflt and dflt not in HYBRID_GROUPS:
+            text = "%s for post-quantum clients (default client: %s)" % (pq, dflt)
+    return _seen(text)
+
+
+def _client_cell(probe, older, fips_mode):
+    if probe is None:
+        return None
+    if not probe.get("handshake"):
+        return {"text": "Refused", "note": "expected in FIPS mode" if fips_mode and "x25519" in str(probe.get("name")) else "", "state": "off"}
+    group = probe.get("group") or "?"
+    if group in HYBRID_GROUPS or group in PQ_SSH_KEX:
+        return {"text": group, "note": "protected", "state": "good"}
+    return {"text": group, "note": "connects" if older else "can be decrypted later", "state": "plain" if older else "bad"}
+
+
+def _in_use(summary, ep, order):
+    """Algorithms connections really used in one phase: {name: purpose}."""
+    out = {}
+
+    def add(name, use):
+        if name and name not in ("?", "unknown", "None"):
+            out.setdefault(str(name), use)
+            if str(name) not in order:
+                order.append(str(name))
+    for p in (ep or {}).get("probes") or []:
+        if p.get("handshake"):
+            add(p.get("group"), "HTTPS key exchange")
+            curve = re.match(r"ecdsa_secp(256|384|521)r1", str(p.get("peer_signature_type") or ""), re.I)
+            if curve:
+                add("ECDSA-P" + curve.group(1), "Server certificate")
+    for e in (summary or {}).get("endpoints") or []:
+        if not ep:
+            add(e.get("kex"), "HTTPS key exchange")
+        if not ep or e.get("port") == ep.get("port"):
+            add((e.get("cert") or {}).get("key"), "Server certificate")
+            add((e.get("pq_cert") or {}).get("key"), "Server certificate")
+            for sym in TLS13_SUITES.get(e.get("cipher"), ([], []))[0]:
+                add(sym, "Data encryption" if sym.startswith(("AES", "CHACHA")) else "Hash")
+    for v in ((summary or {}).get("ssh_views") or {}).values():
+        add((v or {}).get("kex"), "SSH key exchange")
+    return out
+
+
+def pqc_host_view(host):
+    """Everything the report shows about one host, ready to print."""
+    before, after = host.get("before") or None, host.get("after") or None
+    ep_a = _pick_endpoint(host.get("after_tls"))
+    ep_b = _pick_endpoint(host.get("before_tls"), (ep_a or {}).get("port"))
+    panel_b, panel_a = (before or {}).get("fips_panel") or {}, (after or {}).get("fips_panel") or {}
+    panel = panel_a or panel_b or host.get("fips") or {}
+    mode = _truthy(panel.get("mode"))
+    platform = str((after or before or {}).get("platform") or "rhel")
+
+    rows = []
+    cb = {c["id"]: c for c in (before or {}).get("checks") or []}
+    ca = {c["id"]: c for c in (after or {}).get("checks") or []}
+    for cid in list(dict.fromkeys(list(ca) + list(cb))):
+        b, a = cb.get(cid), ca.get(cid)
+        if all(x is None or x.get("result") == "na" for x in (b, a)):
+            continue
+        name, why = _CHECK_TEXT.get(cid, ((a or b).get("label"), ""))
+        rb, ra = (b or {}).get("result"), (a or {}).get("result")
+        if a is None:
+            change = ("ok", "Ready") if rb == "pass" else ("open", "To do")
+        elif ra == "pass":
+            change = ("ok", "Already ready") if rb == "pass" else ("fixed", "Fixed" if rb == "fail" else "Ready")
+        elif ra == "na":
+            change = ("na", "Not checked")
+        else:
+            change = ("worse", "Got worse") if rb == "pass" else ("open", "Still open")
+        rows.append({"id": cid, "name": name, "why": why, "before": _check_value(b, before, ep_b) if b else None, "before_result": rb,
+                     "after": _check_value(a, after, ep_a) if a else None, "after_result": ra, "change": change[0], "change_text": change[1]})
+
+    clients = []
+    for label, names, older in _CLIENT_ROLES:
+        pb, pa = _probe(ep_b or {}, *names), _probe(ep_a or {}, *names)
+        if (pa is None) if ep_a else (pb is None):
+            continue
+        clients.append({"name": label, "kind": "HTTPS", "before": _client_cell(pb, older, mode), "after": _client_cell(pa, older, mode)})
+    vb, va = (before or {}).get("ssh_views") or {}, (after or {}).get("ssh_views") or {}
+    for label in list(dict.fromkeys(list(va) + list(vb))):
+        cell = lambda v: None if v is None else _client_cell({"handshake": bool(v.get("kex")), "group": v.get("kex")}, False, mode)  # noqa: E731
+        clients.append({"name": label, "kind": "SSH", "before": cell(vb.get(label)), "after": cell(va.get(label))})
+
+    key = lambda f: (f.get("area"), re.sub(r"\s*\(.*?\)|:\d+", "", str(f.get("asset") or "")))  # noqa: E731
+    fb = [f for f in (before or {}).get("findings") or [] if f.get("severity") in ("high", "medium")]
+    left = [f for f in (after or before or {}).get("findings") or [] if f.get("severity") in ("high", "medium", "info")]
+    left_keys = {key(f) for f in left}
+    resolved = [f for f in fb if after and key(f) not in left_keys]
+    left.sort(key=lambda f: {"high": 0, "medium": 1}.get(f.get("severity"), 2))
+
+    order = []
+    use_b, use_a = _in_use(before, ep_b, order) if before else {}, _in_use(after, ep_a, order) if after else {}
+    in_module = _truthy(panel.get("pqc_in_fips_provider"))
+    algs = []
+    for name in order:
+        code, status, reason = pqc_fips_class(name, in_module, platform)
+        algs.append({"name": name, "use": use_a.get(name) or use_b.get(name), "before": name in use_b, "after": name in use_a,
+                     "code": code, "status": status, "reason": reason, "quantum": alg_status(name)})
+    rank = {"HTTPS key exchange": 0, "SSH key exchange": 1, "Server certificate": 2, "Data encryption": 3, "Hash": 4}
+    algs.sort(key=lambda x: (rank.get(x["use"], 9), not x["quantum"].startswith("pq")))
+    fips = None
+    if panel:
+        validated = _truthy(panel.get("validated"))
+        blocked = [x["name"] for x in algs if x["code"] == "no" and (x["after"] if after else x["before"])]
+        if mode and validated:
+            head = "FIPS mode is on, and the module has an active certificate."
+        elif mode:
+            head = "FIPS mode is on. The module itself has no active certificate yet for this release."
+        else:
+            head = "FIPS mode is off on this host, so this run is not FIPS evidence."
+        if not mode:
+            text = _fips_off_text(platform, blocked)
+        elif blocked:
+            text = "This run still negotiated %s, which FIPS mode should not allow. Check the client and the policy." % _and(blocked)
+        else:
+            text = "Every algorithm negotiated here works in FIPS mode."
+        same = bool(panel_a) and bool(panel_b)
+        fips = {"mode": mode, "validated": validated, "headline": head, "text": text, "in_module": in_module,
+                "mode_before": _truthy(panel_b.get("mode")) if same else None, "mode_after": _truthy(panel_a.get("mode")) if same else None,
+                "policy_before": panel_b.get("policy") if same else None, "policy": panel.get("policy"), "provider": panel.get("provider") or None,
+                "module": panel.get("module"), "module_pkg": panel.get("module_pkg"), "status": str(panel.get("cmvp_status") or "Unknown").replace("TBD (in process)", "In process, no certificate yet"), "cert": panel.get("cmvp_cert"),
+                "as_of": panel.get("cmvp_as_of"), "source": panel.get("cmvp_source"), "note": panel.get("note"), "algorithms": algs}
+    special = ("fips-", "piv-")
+    proofs = host.get("proofs") or []
+    clean = lambda p: dict(p, label=re.sub(r"^\S+\s{2,}", "", str(p.get("label") or "")), observed=_seen(p.get("observed")))  # noqa: E731
+    return {"rows": rows, "clients": clients, "resolved": resolved, "remaining": left, "fips": fips,
+            "legacy_ok": next((c["after"]["state"] != "off" for c in clients if c["name"].startswith("Older") and c["after"]), None),
+            "proofs": [clean(p) for p in proofs if not str(p.get("id")).startswith(special)],
+            "fips_proofs": [clean(p) for p in proofs if str(p.get("id")).startswith(special)]}
+
+
+def _headline(fb, fa, hosts, counts):
+    """One plain sentence for the top of the report."""
+    check = any((h.get("remediate") or {}).get("mode") == "check" for h in hosts)
+    if not fa:
+        return "Inventory only: nothing has been remediated yet."
+    if check:
+        return "Check mode: nothing was changed on the system."
+    open_rows = sum(1 for h in hosts for r in h["view"]["rows"] if r["change"] in ("open", "worse"))
+    if open_rows:
+        text = "%d check%s still open after remediation." % (open_rows, " is" if open_rows == 1 else "s are")
+    elif fb and fb["score"] >= 100:
+        text = "This system was already ready. Nothing needed to change."
+    else:
+        text = "Every readiness check passes after remediation."
+    exposed = sum(1 for h in hosts for c in h["view"]["clients"] if (c["after"] or {}).get("state") == "bad")
+    left = ["%d %s%s" % (n, what, "" if n == 1 else "s") for n, what in ((fa["high"], "high-risk finding"), (exposed, "client type")) if n]
+    if left:
+        text += " %s still need%s attention." % (_and(left), "s" if fa["high"] + exposed == 1 else "")
+    if counts.get("fail"):
+        text += " %d proof%s failed." % (counts["fail"], "" if counts["fail"] == 1 else "s")
+    return text
+
+
 def pqc_platform_model(hosts, meta=None):
     """hosts: list of {name, before, after, proofs, cbom_stats, scanners, fips, piv, links}."""
     meta = meta or {}
-    hosts = hosts or []
+    hosts = [dict(h, view=pqc_host_view(h)) for h in hosts or []]
 
     def fleet(key):
         vals = [h[key] for h in hosts if h.get(key)]
@@ -1600,11 +1865,16 @@ def pqc_platform_model(hosts, meta=None):
         return {"score": int(round(sum(v["score"] for v in vals) / float(len(vals)))), "hosts": len(vals),
                 "high": sum(1 for v in vals for f in v["findings"] if f["severity"] == "high")}
     proofs = [p for h in hosts for p in h.get("proofs") or []]
-    return {"title": meta.get("title") or "Post-Quantum Readiness Report", "org": meta.get("org") or "Agency",
+    counts = {k: len([p for p in proofs if p["result"] == k]) for k in ("pass", "fail", "warn", "info")}
+    for h in hosts:  # the raw probe data is in the evidence pack; the page does not need it
+        h.pop("before_tls", None)
+        h.pop("after_tls", None)
+    return {"headline": _headline(fleet("before"), fleet("after"), hosts, counts),
+            "title": meta.get("title") or "Post-Quantum Readiness Report", "org": meta.get("org") or "Agency",
             "platform": meta.get("platform"), "platform_label": meta.get("platform_label"), "run": meta.get("run"),
             "generated_at": meta.get("generated_at") or _now(), "profile": meta.get("profile") or "nist",
             "fleet_before": fleet("before"), "fleet_after": fleet("after"), "hosts": hosts, "proofs": proofs,
-            "proof_counts": {k: len([p for p in proofs if p["result"] == k]) for k in ("pass", "fail", "warn", "info")},
+            "proof_counts": counts,
             "evidence": meta.get("evidence") or {}, "scanner": meta.get("scanner"), "kit": "%s %s" % (KIT_NAME, KIT_VERSION)}
 
 

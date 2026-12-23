@@ -19,7 +19,7 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_ciphers         PROFILE=SYSTEM;
     access_log          /var/log/nginx/access.log;
-    access_log          /var/log/nginx/pqc-tls.log pqc_tls;
+    access_log          {{ pqc_tls_log }} pqc_tls;
 
     location / {
         index index.html;

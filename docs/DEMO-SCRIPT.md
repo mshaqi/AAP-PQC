@@ -27,8 +27,9 @@ preflight → discover → scan → remediate → verify → report (report runs
   SSH negotiates mlkem768x25519-sha256 from a RHEL 10.3 client. The AAP execution environment's view is
   reported separately, so nobody mistakes an old client for a server problem.
 
-Open the report: before/after, proofs, FIPS 140-3 panel, CBOM links (native, CBOMkit-theia, Sonar,
-merged), and the evidence pack signed with ML-DSA-87. Read out the two-line auditor check.
+Open the report and stay on the first screen: the before and after score, then the side-by-side table.
+Next, "What each client gets" and the FIPS 140-3 table. For auditors, open Technical details: the CBOMs
+(native, CBOMkit-theia, Sonar, merged) and the evidence pack signed with ML-DSA-87.
 
 ## 3. FIPS + PIV green image (4 min)
 

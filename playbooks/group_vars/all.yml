@@ -46,6 +46,7 @@ pqc_key_dir: /etc/pki/nginx/private
 pqc_identity_ports: "{{ [pqc_tls_port] }}"
 pqc_verify_ports: "{{ [pqc_tls_port] }}"
 pqc_demo_app_dir: /opt/pqc-demo-app
+pqc_tls_log: /var/log/nginx/pqc-tls.log   # key exchange group of every request to the app server
 
 # --- discovery ----------------------------------------------------------------
 pqc_cert_paths:
@@ -135,7 +136,8 @@ pqc_windows_min_ubr: 33158        # Windows Server 2025 build 26100.33158 = KB50
 # BIG-IP 17.5.1+ offers hybrid ML-KEM (X25519MLKEM768) on client-side and server-side TLS 1.3;
 # 21.1+ adds the NIST-curve hybrids (P256rMLKEM768, P384rMLKEM1024). Management REST is on 8443
 # (single-NIC BIG-IP VE); the virtual server listens on 443 and forwards to rhel10:443.
-pqc_bigip_api: "https://{{ pqc_address }}:8443/mgmt/tm"
+pqc_bigip_mgmt_port: 8443
+pqc_bigip_api: "https://{{ pqc_address }}:{{ pqc_bigip_mgmt_port }}/mgmt/tm"
 pqc_bigip_user: "{{ lookup('ansible.builtin.env', 'PQC_BIGIP_USER') | default('admin', true) }}"
 pqc_bigip_password: "{{ lookup('ansible.builtin.env', 'PQC_BIGIP_PASSWORD') | default('', true) }}"
 pqc_bigip_backend: "{{ (groups['bigip_backends'] | default(['rhel10']))[0] }}"

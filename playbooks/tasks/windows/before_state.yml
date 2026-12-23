@@ -22,3 +22,20 @@
   ansible.windows.win_wait_for:
     port: "{{ pqc_windows_tls_port }}"
     timeout: 120
+
+- name: Before | does IIS still negotiate hybrid ML-KEM?
+  pqc_tls_probe:
+    host: "{{ pqc_address }}"
+    ports: ["{{ pqc_windows_tls_port }}"]
+    probes: [{name: pq-client, groups: "{{ pqc_groups_hybrid }}"}]
+    timeout: "{{ pqc_probe_timeout }}"
+  delegate_to: "{{ pqc_tools_host }}"
+  become: true
+  register: pqc_win_before_probe
+
+- name: Before | reboot once when Schannel still offers the groups that were switched off
+  ansible.windows.win_reboot:
+    reboot_timeout: 900
+  when: >-
+    ((pqc_win_before_probe.endpoints | default([]) | first | default({})).probes | default([]) | first | default({})).group | default('')
+    in ['X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024']

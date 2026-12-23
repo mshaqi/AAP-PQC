@@ -253,12 +253,12 @@ def sonar_bom():
     }
 
 
-def with_views(summary, panel, ssh):
+def with_views(summary, panel, ssh, ee=None):
     """What tasks/rhel/inventory.yml adds to the RHEL/FIPS summaries."""
     out = dict(summary)
     out.update({"fips_panel": panel,
                 "ssh_views": {"RHEL 10.3 admin client": {"kex": ssh["default"].get("kex"), "client": ssh.get("client_version", "")},
-                              "AAP execution environment": {"kex": ssh["default"].get("kex"), "client": "OpenSSH_8.7p1",
+                              "AAP execution environment": {"kex": (ee or ssh)["default"].get("kex"), "client": "OpenSSH_8.7p1",
                                                             "client_pq_kex": []}},
                 "ssh_candidates": ssh.get("candidates", {})})
     return out

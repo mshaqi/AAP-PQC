@@ -1,9 +1,19 @@
-{#- AAP-PQC report: one platform, one run. Self-contained HTML, standard Jinja2 filters only. -#}
+{#- AAP-PQC report: one platform, one run. Self-contained HTML, standard Jinja2 filters only.
+    h.view comes from pqc_host_view() in filter_plugins/pqc.py. -#}
 {%- set m = model -%}
 {%- set fb = m.fleet_before -%}
 {%- set fa = m.fleet_after -%}
 {%- set pc = m.proof_counts | default({}) -%}
 {%- set ev = m.evidence | default({}) -%}
+{%- set word = {'pass': 'Passed', 'fail': 'Failed', 'warn': 'Warning', 'info': 'For information', 'na': 'Not checked'} -%}
+{%- macro cell(c) -%}
+{%- if c %}<span class="alg {{ c.state }}">{{ c.text | e }}</span>{% if c.note %}<span class="sub">{{ c.note | e }}</span>{% endif %}{% else %}<span class="sub">not tested</span>{% endif -%}
+{%- endmacro -%}
+{%- macro prooftable(items) -%}
+<table class="proofs"><thead><tr><th class="c-res">Result</th><th>What was tested</th><th>What we saw</th></tr></thead><tbody>
+{% for p in items %}<tr><td><span class="tag {{ p.result }}">{{ word[p.result] | default(p.result) }}</span></td><td>{{ p.label | e }}</td><td><span class="mono">{{ p.observed | e }}</span>{% if p.result in ['fail', 'warn'] %}<span class="sub">expected: {{ p.expected | e }}</span>{% endif %}{% if p.evidence | default([], true) | select | list %}<details class="mini"><summary>Raw evidence</summary><pre>{{ p.evidence | select | join('\n') | e }}</pre></details>{% endif %}</td></tr>
+{% endfor %}</tbody></table>
+{%- endmacro -%}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -11,144 +21,173 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ m.title | e }} | {{ m.org | e }}</title>
 <style>
-:root{--red:#ee0000;--ink:#151515;--mute:#6a6e73;--line:#d2d2d2;--soft:#f5f5f5;--pass:#3e8635;--fail:#c9190b;--warn:#c58c00;--info:#2b9af3}
-*{box-sizing:border-box}body{margin:0;font-family:"Red Hat Text","Helvetica Neue",Arial,sans-serif;color:var(--ink);background:#fff;font-size:14px;line-height:1.45;font-variant-ligatures:none}
-header{background:var(--ink);color:#fff;padding:28px 40px 22px;border-bottom:6px solid var(--red)}
-header .kicker{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#c7c7c7}
-header h1{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:28px;margin:6px 0 4px;font-weight:700}
-header .meta{color:#c7c7c7;font-size:13px}header a{color:#fff}
-main{padding:28px 40px 40px;max-width:1280px;margin:0 auto}
-h2{font-family:"Red Hat Display",Arial,sans-serif;font-size:20px;margin:34px 0 12px;padding-bottom:6px;border-bottom:2px solid var(--ink)}
-h3{font-size:16px;margin:0 0 8px}h4{font-size:13px;margin:16px 0 4px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
-.kpi{border:1px solid var(--line);border-top:4px solid var(--red);padding:14px 16px}
-.kpi .label{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
-.kpi .value{font-family:"Red Hat Display",Arial,sans-serif;font-size:30px;font-weight:700;margin-top:4px}
-.kpi .value small{font-size:15px;color:var(--mute);font-weight:500}.arrow{color:var(--red);padding:0 6px}
-.mandates{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
-.mand{background:var(--soft);padding:12px 14px;border-left:4px solid var(--ink)}.mand b{display:block;font-size:13px}.mand .due{font-size:12px;color:var(--mute)}
-.host{border:1px solid var(--line);margin:18px 0;padding:18px 20px}
-.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:var(--soft);border:1px solid var(--line);margin-left:6px;vertical-align:middle}
-.bar{height:10px;background:#e7e7e7;position:relative;margin:4px 0 8px;max-width:420px}.bar span{position:absolute;left:0;top:0;bottom:0;background:var(--pass)}.bar.before span{background:#8a8d90}
-table{border-collapse:collapse;width:100%;margin:8px 0 4px;font-size:13px}
-th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);border-bottom:1px solid var(--ink);padding:6px 8px}
-td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
-.pill{display:inline-block;min-width:46px;text-align:center;font-size:11px;font-weight:700;padding:2px 7px;border-radius:3px;color:#fff;text-transform:uppercase}
-.pass,.good{background:var(--pass)}.fail,.high{background:var(--fail)}.warn,.medium{background:var(--warn)}.info,.na{background:#8a8d90}
-code,.mono{font-family:"Red Hat Mono",Menlo,Consolas,monospace;font-size:12px}
-.ev{background:var(--soft);padding:6px 8px;margin-top:4px;white-space:pre-wrap;font-family:"Red Hat Mono",Menlo,monospace;font-size:11.5px;color:#333}
-.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}@media (max-width:900px){.cols{grid-template-columns:1fr}main{padding:20px}}
-.note{color:var(--mute);font-size:12px}footer{border-top:1px solid var(--line);color:var(--mute);font-size:12px;padding:16px 40px}
+:root{--red:#e00;--ink:#151515;--mute:#5c6166;--line:#d8dadd;--soft:#f5f6f7;--good:#2f6f28;--goodbg:#e9f5e6;--bad:#a8160a;--badbg:#fbe9e7;--warn:#7a5300;--warnbg:#fdf3da;--infobg:#e9eef3}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Red Hat Text","Helvetica Neue",Arial,sans-serif;color:var(--ink);background:#fff;font-size:15px;line-height:1.5;font-variant-ligatures:none}
+header,main,footer{padding-left:max(24px,calc((100% - 1120px)/2));padding-right:max(24px,calc((100% - 1120px)/2))}
+header{background:var(--ink);color:#fff;padding-top:26px;padding-bottom:22px;border-bottom:5px solid var(--red)}
+header h1{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:27px;line-height:1.2;margin:0 0 6px;font-weight:700;text-wrap:balance}
+header p{margin:0;color:#c9cccf;font-size:14px}header a{color:#fff}
+main{padding-top:28px;padding-bottom:48px}
+h2{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:21px;line-height:1.25;margin:44px 0 4px}
+h2 + p{margin:0 0 14px;color:var(--mute);max-width:75ch}
+h3{font-size:15px;margin:24px 0 6px}
+.host{font-size:15px;margin:34px 0 0;padding-top:16px;border-top:2px solid var(--ink)}.host b{font-size:19px;margin-right:8px}
+.summary{display:grid;grid-template-columns:minmax(300px,5fr) 7fr;gap:36px;align-items:center}
+.score{display:flex;align-items:flex-end;gap:16px;font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-weight:700;font-variant-numeric:tabular-nums}
+.score .n{font-size:62px;line-height:1}.score .n small{font-size:28px}.score .was{color:#83888d}.score .now{color:var(--good)}.score .now.low{color:var(--bad)}
+.score .to{font-size:34px;line-height:52px;color:#83888d;font-weight:400}
+.score div span{display:block;font-family:"Red Hat Text","Helvetica Neue",Arial,sans-serif;font-size:14px;font-weight:500;color:var(--mute);margin-bottom:2px}
+.lead{font-size:19px;line-height:1.4;margin:0 0 12px;font-weight:500;text-wrap:balance}
+.facts{list-style:none;margin:0;padding:0}.facts li{padding:7px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:16px}.facts b{text-align:right}
+table{border-collapse:collapse;width:100%;font-size:14px}
+.scroll{overflow-x:auto}
+th{text-align:left;font-size:13px;font-weight:600;color:var(--mute);border-bottom:1.5px solid var(--ink);padding:8px 14px 8px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--line);padding:11px 14px 11px 0;vertical-align:top}
+.ba th.b,.ba td.b,.ba th.a,.ba td.a{padding-left:14px}.ba td.b{background:var(--soft)}.ba td.a{background:var(--goodbg)}.ba td.a.fail,.ba td.a.bad{background:var(--badbg)}.ba td.a.none{background:var(--soft)}
+.ba th.b,.ba td.b,.ba th.a,.ba td.a{width:29%}.ba .r{padding-left:14px;width:140px}
+.algs td:first-child{white-space:nowrap;overflow-wrap:normal}
+.sub{display:block;color:var(--mute);font-size:13px;line-height:1.4}
+.mono,.alg,pre{font-family:"Red Hat Mono",Menlo,Consolas,monospace;font-size:13px;overflow-wrap:anywhere}
+.alg{font-weight:600}.alg.good{color:var(--good)}.alg.bad{color:var(--bad)}.alg.off{color:var(--mute)}
+.state{font-weight:600}.state.pass{color:var(--good)}.state.fail{color:var(--bad)}.state.na{color:var(--mute)}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 9px;border-radius:3px;white-space:nowrap;background:var(--infobg)}
+.tag.pass,.tag.fixed,.tag.ok,.tag.yes{background:var(--goodbg);color:var(--good)}.tag.fail,.tag.open,.tag.worse,.tag.no,.tag.high{background:var(--badbg);color:var(--bad)}.tag.warn,.tag.partly,.tag.medium{background:var(--warnbg);color:var(--warn)}
+.c-res{width:130px}
+.fipsbox{border:1px solid var(--line);border-radius:4px;padding:18px 20px;margin:0 0 18px}.fipsbox p{margin:0;max-width:80ch}.fipsbox .lead{margin-bottom:4px;font-size:17px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin-top:16px;border-top:1px solid var(--line)}
+.grid4 div{padding:12px 16px 0 0}.grid4 div + div{padding-left:16px;border-left:1px solid var(--line)}
+.grid4 span{display:block;font-size:13px;color:var(--mute)}.grid4 b{display:block;font-size:16px;line-height:1.35}
+details{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer;font-weight:600}summary:focus-visible{outline:2px solid #06c;outline-offset:3px}
+details.mini{border:0;margin:4px 0 0;padding:0}details.mini summary{font-weight:400;font-size:13px;color:var(--mute)}
+pre{background:var(--soft);padding:10px 12px;margin:6px 0 0;white-space:pre-wrap}
+.chip{display:inline-block;font-size:13px;border:1px solid var(--line);border-radius:3px;padding:2px 9px;margin:0 6px 6px 0}
+a{color:#06c}footer{border-top:1px solid var(--line);color:var(--mute);font-size:13px;padding-top:16px;padding-bottom:28px}
+@media (max-width:820px){.summary{grid-template-columns:1fr;gap:22px}.grid4{grid-template-columns:1fr 1fr}.grid4 div:nth-child(3){padding-left:0;border-left:0}.score .n{font-size:50px}}
+@media screen and (max-width:820px){.proofs,.algs{min-width:680px}}
+@media screen and (max-width:640px){.ba{table-layout:fixed;font-size:13px}.ba th,.ba td{padding-right:8px}.ba th.b,.ba td.b,.ba th.a,.ba td.a{width:34%;padding-left:8px}.ba .r,.ba td:first-child .sub{display:none}.ba .mono,.ba .alg{font-size:12px}}
+@media print{body{font-size:12px}main{padding-bottom:10px}footer{font-size:10px;padding-top:8px;padding-bottom:0}details{margin-top:8px;padding-top:8px}table{font-size:11px}.sub,.mono,.alg,.tag,th,pre,.grid4 span{font-size:10.5px}.algs td:first-child{font-size:10px}.algs td:nth-child(2){width:15%}td{padding-top:7px;padding-bottom:7px}h2{margin-top:28px;font-size:17px}header,td,.tag{-webkit-print-color-adjust:exact;print-color-adjust:exact}tr,.fipsbox{break-inside:avoid}h2,h2 + p{break-after:avoid}}
 </style>
 </head>
 <body>
 <header>
-  <div class="kicker">Red Hat Ansible Automation Platform &middot; {{ m.platform_label | e }} &middot; Post-quantum cryptography</div>
-  <h1>{{ m.title | e }}</h1>
-  <div class="meta">{{ m.org | e }} &middot; run {{ m.run | default('-') }} &middot; generated {{ m.generated_at }} &middot; profile {{ m.profile | upper }} &middot; scanners: AAP native{% if m.scanner in ['cbomkit', 'all'] %} + CBOMkit-theia{% endif %}{% if m.scanner in ['sonar', 'all'] %} + Sonar cryptography{% endif %} &middot; <a href="../../">all reports</a></div>
+  <h1>{{ m.title | replace(' | ', ': ') | e }}</h1>
+  <p>{{ m.org | e }} &middot; {{ m.generated_at | replace('T', ' ') | replace('Z', ' UTC') }} &middot; run {{ m.run | default('-') }} &middot; <a href="../../">All reports</a></p>
 </header>
 <main>
-<div class="kpis">
-  <div class="kpi"><div class="label">PQC readiness</div>
-    <div class="value">{% if fb %}{{ fb.score }}<small>%</small>{% endif %}{% if fb and fa %}<span class="arrow">&rarr;</span>{% endif %}{% if fa %}{{ fa.score }}<small>%</small>{% endif %}{% if not fb and not fa %}-{% endif %}</div></div>
-  <div class="kpi"><div class="label">High findings</div>
-    <div class="value">{% if fb %}{{ fb.high }}{% endif %}{% if fb and fa %}<span class="arrow">&rarr;</span>{% endif %}{% if fa %}{{ fa.high }}{% endif %}{% if not fb and not fa %}-{% endif %}</div></div>
-  <div class="kpi"><div class="label">Proofs passed</div>
-    <div class="value">{{ pc.pass | default(0) }}<small> / {{ pc.pass | default(0) + pc.fail | default(0) }}</small></div>
-    <div class="note">{{ pc.warn | default(0) }} warning(s), {{ pc.info | default(0) }} informational</div></div>
-  <div class="kpi"><div class="label">Evidence ({{ ev.algorithm | default('ML-DSA-87') }})</div>
-    <div class="value" style="font-size:20px;margin-top:10px">{{ 'Signature verified' if 'Verified' in (ev.signature | default('')) else 'NOT verified' }}</div>
-    <div class="note">{{ ev.files | default('?') }} files in the signed manifest</div></div>
+
+<section class="summary">
+  <div class="score">
+    {% if fb %}<div><span>Before</span><div class="n {{ 'was' if fa else ('now' if fb.score >= 100 else 'now low') }}">{{ fb.score }}<small>%</small></div></div>{% endif %}
+    {% if fb and fa %}<div class="to" aria-hidden="true">&rarr;</div>{% endif %}
+    {% if fa %}<div><span>After</span><div class="n {{ 'now' if fa.score >= 100 else 'now low' }}">{{ fa.score }}<small>%</small></div></div>{% endif %}
+  </div>
+  <div>
+    <p class="lead">{{ m.headline | e }}</p>
+    <ul class="facts">
+      <li><span>High-risk findings</span><b>{% if fb %}{{ fb.high }}{% endif %}{% if fb and fa %} before, {% endif %}{% if fa %}{{ fa.high }} after{% endif %}</b></li>
+      {% set lok = m.hosts | map(attribute='view.legacy_ok') | reject('none') | list %}
+      {% if lok %}<li><span>Older clients can still connect</span><b>{{ 'Yes' if lok | select | list | length == lok | length else 'No' }}</b></li>{% endif %}
+      {% set fv = m.hosts | map(attribute='view.fips') | select | list %}
+      {% if fv %}<li><span>FIPS mode</span><b>{{ 'On' if fv | selectattr('mode') | list | length == fv | length else 'Off' }}</b></li>{% endif %}
+      {% if m.proofs %}<li><span>Proofs from outside the server</span><b>{{ pc.pass | default(0) }} passed, {{ pc.fail | default(0) }} failed{% if pc.warn | default(0) %}, {{ pc.warn }} warning{{ '' if pc.warn == 1 else 's' }}{% endif %}</b></li>{% endif %}
+    </ul>
+  </div>
+</section>
+
+{% for h in m.hosts %}{% set c = h.current | default({}, true) %}{% set v = h.view %}
+<div class="host" id="{{ h.name | e }}"><b>{{ h.name | e }}</b>{{ c.os | default('') | e }}</div>
+
+<h2>Before and after</h2>
+<p>{% if h.after %}What Ansible found, and what the same checks show now.{% else %}What Ansible found. Nothing has been remediated yet.{% endif %}</p>
+<div class="scroll"><table class="ba"><thead><tr><th>Check</th>{% if h.before %}<th class="b">Before</th>{% endif %}{% if h.after %}<th class="a">After</th>{% endif %}<th class="r">Result</th></tr></thead><tbody>
+{% for r in v.rows %}<tr><td><b>{{ r.name | e }}</b><span class="sub">{{ r.why | e }}</span></td>
+{% if h.before %}<td class="b">{% if r.before %}<span class="state {{ r.before_result }}">{{ {'pass': 'Ready', 'fail': 'Not ready', 'na': 'Not checked'}[r.before_result] | default('') }}</span><br><span class="mono">{{ r.before | e }}</span>{% else %}<span class="sub">not checked</span>{% endif %}</td>{% endif %}
+{% if h.after %}<td class="a {{ r.after_result if r.after else 'none' }}">{% if r.after %}<span class="state {{ r.after_result }}">{{ {'pass': 'Ready', 'fail': 'Not ready', 'na': 'Not checked'}[r.after_result] | default('') }}</span><br><span class="mono">{{ r.after | e }}</span>{% else %}<span class="sub">not checked</span>{% endif %}</td>{% endif %}
+<td class="r"><span class="tag {{ r.change }}">{{ r.change_text }}</span></td></tr>
+{% endfor %}</tbody></table></div>
+
+{% if v.clients %}
+<h2>What each client gets</h2>
+<p>The key exchange each kind of client really negotiated with this server. Anything classical can be recorded today and decrypted later.</p>
+<div class="scroll"><table class="ba"><thead><tr><th>Client</th>{% if h.before %}<th class="b">Before</th>{% endif %}{% if h.after %}<th class="a">After</th>{% endif %}</tr></thead><tbody>
+{% for k in v.clients %}<tr><td><b>{{ k.name | e }}</b><span class="sub">{{ k.kind }}</span></td>{% if h.before %}<td class="b">{{ cell(k.before) }}</td>{% endif %}{% if h.after %}<td class="a {{ 'none' if not k.after or k.after.state in ['off', 'plain'] else k.after.state }}">{{ cell(k.after) }}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>
+{% endif %}
+
+{% if v.fips %}{% set f = v.fips %}
+<h2>FIPS 140-3</h2>
+<p>Running in FIPS mode, using approved algorithms and having a validated module are three different things. This section shows each one.</p>
+<div class="fipsbox">
+  <p class="lead">{{ f.headline | e }}</p>
+  {% if f.text %}<p>{{ f.text | e }}</p>{% endif %}
+  <div class="grid4">
+    <div><span>FIPS mode</span><b>{% if f.mode_before is not none and f.mode_before != f.mode_after %}{{ 'On' if f.mode_before else 'Off' }} &rarr; {{ 'On' if f.mode_after else 'Off' }}{% else %}{{ 'On' if f.mode else 'Off' }}{% endif %}</b>{% if f.mode_before is not none and f.mode_before == f.mode_after %}<span>same before and after</span>{% endif %}</div>
+    <div><span>Policy</span><b>{% if f.policy_before and f.policy_before != f.policy %}{{ f.policy_before | e }} &rarr; {% endif %}{{ f.policy | default('-', true) | e }}</b></div>
+    <div><span>Module validation</span><b>{{ ('Certificate #' ~ f.cert) if f.cert else f.status | e }}</b><span>as of {{ f.as_of | default('?', true) }}{% if f.source %}, <a href="{{ f.source }}">source</a>{% endif %}</span></div>
+    <div><span>ML-KEM and ML-DSA in the validated module</span><b>{{ 'Yes' if f.in_module and f.validated else 'Not yet' }}</b></div>
+  </div>
 </div>
+{% if f.algorithms %}<h3>Algorithms this server used</h3>
+<div class="scroll"><table class="algs"><thead><tr><th>Algorithm</th><th>Used for</th>{% if h.before %}<th>Before</th>{% endif %}{% if h.after %}<th>After</th>{% endif %}<th>FIPS 140-3</th><th>Why</th></tr></thead><tbody>
+{% for a in f.algorithms %}<tr><td class="mono"><b>{{ a.name | e }}</b></td><td>{{ a.use | e }}</td>{% if h.before %}<td>{{ 'Used' if a.before else '–' }}</td>{% endif %}{% if h.after %}<td>{{ 'Used' if a.after else '–' }}</td>{% endif %}<td><span class="tag {{ a.code }}">{{ a.status | e }}</span></td><td>{{ a.reason | e }}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+{% if v.fips_proofs %}<h3>FIPS and smart card proofs</h3><div class="scroll">{{ prooftable(v.fips_proofs) }}</div>{% endif %}
+<details><summary>Module details</summary>
+<table><tbody><tr><td>Module</td><td>{{ f.module | default('-', true) | e }}</td></tr>
+{% if f.provider %}<tr><td>Active FIPS provider</td><td class="mono">{{ f.provider.name | e }} {{ f.provider.version | e }} ({{ f.provider.status | e }})</td></tr>{% endif %}
+{% if f.module_pkg %}<tr><td>Packages</td><td class="mono">{{ f.module_pkg | e }}</td></tr>{% endif %}
+<tr><td>Published validation status</td><td>{{ f.status | default('-', true) | e }}</td></tr>
+{% if f.note %}<tr><td>Note</td><td>{{ f.note | e }}</td></tr>{% endif %}</tbody></table></details>
+{% endif %}
 
-<h2>What this maps to</h2>
-<div class="mandates">
-  <div class="mand"><b>Harvest now, decrypt later</b><span class="due">Key establishment: hybrid ML-KEM (FIPS 203)</span><div>TLS, SSH and IKEv2 key exchange checks per host below.</div></div>
-  <div class="mand"><b>Quantum forgery</b><span class="due">Signatures: ML-DSA (FIPS 204)</span><div>Certificates and authentication are tracked separately from key exchange.</div></div>
-  <div class="mand"><b>CBOM (CycloneDX 1.6)</b><span class="due">Native + external scanners, merged per host</span><div>Algorithms carry FIPS 140-3 certificationLevel and approval data.</div></div>
-  <div class="mand"><b>FIPS 140-3</b><span class="due">Mode vs. validation</span><div>"Works in FIPS mode" is not "FIPS-validated": the panel shows both.</div></div>
-  <div class="mand"><b>NIST IR 8547 / CNSA 2.0</b><span class="due">Deprecate classical public-key by 2030; CNSA 2.0 for NSS</span><div>Classical assets are tagged in each CBOM.</div></div>
-</div>
-<p class="note">These cards show where the evidence fits. They are not a compliance determination.</p>
+{% if v.proofs %}
+<h2>Proofs</h2>
+<p>Real connections made to this server from another machine after remediation.</p>
+<div class="scroll">{{ prooftable(v.proofs) }}</div>
+{% endif %}
 
-<h2>Hosts</h2>
-{% for h in m.hosts %}{% set c = h.current | default({}, true) %}{% set b = h.before %}{% set a = h.after %}
-<div class="host" id="{{ h.name | e }}">
-  <h3>{{ h.name | e }}<span class="badge">{{ c.os | default('?') }}</span>{% if c.fips %}<span class="badge">FIPS mode</span>{% endif %}<span class="badge">{{ c.platform | default(m.platform) }}</span></h3>
-  {% if b %}<div class="note">Before: {{ b.score }}% ({{ b.passed }}/{{ b.applicable }} checks)</div><div class="bar before"><span style="width:{{ b.score }}%"></span></div>{% endif %}
-  {% if a %}<div class="note">After: {{ a.score }}% ({{ a.passed }}/{{ a.applicable }} checks)</div><div class="bar"><span style="width:{{ a.score }}%"></span></div>{% endif %}
-  <div class="note">{{ c.policy.current | default('-') }}</div>
+{% if v.resolved or v.remaining %}
+<h2>{{ 'Fixed, and what is left' if v.resolved else 'What is left to do' }}</h2>
+<div class="scroll"><table class="proofs"><thead><tr><th class="c-res">Status</th><th>Finding</th><th>{{ 'Next step' if v.remaining else '' }}</th></tr></thead><tbody>
+{% for x in v.resolved %}<tr><td><span class="tag fixed">Fixed</span></td><td><b>{{ x.area | e }}</b><span class="sub">{{ x.issue | e }}</span></td><td><span class="sub">Remediated in this run.</span></td></tr>
+{% endfor %}{% for x in v.remaining %}<tr><td><span class="tag {{ x.severity }}">{{ {'high': 'High risk', 'medium': 'Plan for it', 'info': 'Good to know'}[x.severity] | default(x.severity) }}</span></td><td><b>{{ x.area | e }}</b><span class="sub">{{ x.issue | e }}</span></td><td>{{ x.fix | e }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% endif %}
 
-  <h4>Checks ({{ 'after' if a else 'before' }} remediation)</h4>
-  <table><tr><th>Result</th><th>Check</th><th>Detail</th></tr>
-  {% for k in c.checks | default([]) %}<tr><td><span class="pill {{ k.result }}">{{ k.result }}</span></td><td>{{ k.label | e }}</td><td class="mono">{{ k.detail | default('') | e }}</td></tr>{% endfor %}
-  </table>
-
-  {% if c.endpoints | default([]) %}<h4>TLS endpoints (seen from the tools host)</h4>
-  <table><tr><th>Port</th><th>Key exchange</th><th>Protocol</th><th>Certificate</th><th>Hybrid PQ</th></tr>
-  {% for e in c.endpoints %}<tr><td>{{ e.port }}</td><td class="mono">{{ e.kex | default('?') }}</td><td>{{ e.protocol | default('') }}</td><td class="mono">{{ e.cert.key | default('?') }}{% if e.pq_cert %} + {{ e.pq_cert.key }}{% endif %}</td><td><span class="pill {{ 'pass' if e.hybrid_supported else 'fail' }}">{{ 'yes' if e.hybrid_supported else 'no' }}</span></td></tr>{% endfor %}
-  </table>{% endif %}
-
-  {% if c.ssh_views is defined %}<h4>SSH key exchange: who is talking matters</h4>
-  <table><tr><th>Client</th><th>Negotiated key exchange</th><th>Client version</th></tr>
-  {% for name, v in c.ssh_views.items() %}<tr><td>{{ name }}</td><td class="mono">{{ v.kex | default('-') }}</td><td class="mono">{{ v.client | default('') | e }}</td></tr>{% endfor %}
-  </table>{% if c.ssh_candidates | default({}) %}<div class="note">Server accepts: {% for k, v in c.ssh_candidates.items() %}{{ k }}={{ 'yes' if v else 'no' }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}{% endif %}
-
-  {% if c.windows is defined %}<h4>Windows Schannel and CNG</h4>
-  <table><tr><th>Item</th><th>Value</th></tr>
-  <tr><td>Build</td><td>26100.{{ c.windows.ubr }} (hybrid TLS needs {{ c.windows.min_ubr }}+)</td></tr>
-  <tr><td>Group order (first)</td><td class="mono">{{ c.windows.first_curve | default('default') }}</td></tr>
-  <tr><td>Hybrid groups enabled</td><td class="mono">{{ c.windows.hybrid_enabled | join(', ') or 'none' }}</td></tr>
-  <tr><td>CNG post-quantum</td><td class="mono">{% for k, v in c.windows.cng.items() %}{{ k }}={{ v }} {% endfor %}</td></tr></table>{% endif %}
-
-  {% if c.bigip is defined %}<h4>F5 BIG-IP: TLS 1.3 virtual server</h4>
-  <table><tr><th>Item</th><th>Value</th></tr>
-  <tr><td>Release</td><td class="mono">BIG-IP {{ c.bigip.version }} build {{ c.bigip.build }}</td></tr>
-  <tr><td>Cipher rule dh-groups</td><td class="mono">{{ c.bigip.dh_groups | default('?') }}</td></tr>
-  <tr><td>Client side: browser-style client (X25519MLKEM768)</td><td class="mono">{{ c.bigip.client_pq or 'no handshake' }}</td></tr>
-  <tr><td>Client side: default OpenSSL 3.5 client</td><td class="mono">{{ c.bigip.client_default or 'no handshake' }}</td></tr>
-  <tr><td>Client side: FIPS-style client (NIST-curve hybrids)</td><td class="mono">{{ c.bigip.client_nist or 'no handshake' }}</td></tr>
-  <tr><td>Client side: classical client</td><td class="mono">{{ c.bigip.client_legacy or 'no handshake' }}</td></tr>
-  <tr><td>Server side: BIG-IP &rarr; {{ c.bigip.backend }}:443</td><td class="mono">{{ c.bigip.server_side or 'not observed' }}{% if c.bigip.server_protocol %} {{ c.bigip.server_protocol }}{% endif %} &middot; app server policy {{ c.bigip.backend_policy or '?' }}</td></tr>
-  <tr><td>Request through the virtual server</td><td class="mono">HTTP {{ c.bigip.http_status or 'none' }}</td></tr>
-  <tr><td>Management HTTPS (8443)</td><td class="mono">{{ c.bigip.mgmt_group or '?' }}</td></tr></table>{% endif %}
-
-  {% if h.fips %}{% set f = h.fips %}<h4>FIPS 140-3</h4>
-  <table><tr><th>Item</th><th>Value</th></tr>
-  <tr><td>FIPS mode</td><td>{{ 'enabled' if f.mode in [true, 'True', 'true'] else 'disabled' }}{% if f.policy %} &middot; <span class="mono">{{ f.policy }}</span>{% endif %}</td></tr>
-  {% if f.provider %}<tr><td>Active FIPS provider</td><td class="mono">{{ f.provider.name }} {{ f.provider.version }} ({{ f.provider.status }})</td></tr>{% endif %}
-  <tr><td>Module</td><td>{{ f.module | default('-') }}{% if f.module_pkg %} <span class="mono">({{ f.module_pkg }})</span>{% endif %}</td></tr>
-  <tr><td>CMVP status (published)</td><td><b>{{ f.cmvp_status }}</b>{% if f.cmvp_cert %} &middot; certificate #{{ f.cmvp_cert }}{% endif %} &middot; as of {{ f.cmvp_as_of | default('?') }}{% if f.cmvp_source %} &middot; <a href="{{ f.cmvp_source }}">source</a>{% endif %}</td></tr>
-  <tr><td>Post-quantum algorithms inside the FIPS module</td><td>{{ 'yes' if f.pqc_in_fips_provider in [true, 'True', 'true'] else 'no (hybrid key exchange works in FIPS mode; the PQ part is not FIPS-validated)' }}</td></tr>
-  {% if f.note %}<tr><td>Note</td><td>{{ f.note | e }}</td></tr>{% endif %}</table>{% endif %}
-
-  {% if h.scan %}<h4>Scanners</h4>
-  <table><tr><th>Scanner</th><th>Result</th></tr>
-  <tr><td>AAP native (TLS client matrix)</td><td class="mono">groups: {{ h.scan.native_groups | default([]) | join(', ') or 'none' }}</td></tr>
-  <tr><td>CBOMkit-theia</td><td>{% if h.scan.cbomkit | default(none) %}{{ h.scan.cbomkit.components }} components {% for k, v in h.scan.cbomkit.by_type.items() %}<span class="badge">{{ k }} {{ v }}</span>{% endfor %}{% else %}{{ h.scan.cbomkit_note | default('not run') }}{% endif %}</td></tr>
-  <tr><td>Sonar cryptography (source code)</td><td>{% if h.scan.sonar | default(none) %}{{ h.scan.sonar.components }} components {% for k, v in h.scan.sonar.by_type.items() %}<span class="badge">{{ k }} {{ v }}</span>{% endfor %}{% else %}{{ h.scan.sonar_note | default('not run') }}{% endif %}</td></tr>
-  </table>{% endif %}
-
-  <h4>CBOM ({{ h.cbom_stats.crypto_assets | default(0) }} crypto assets in the merged CBOM)</h4>
-  <div>{% for f in h.files | default([]) %}<a class="badge" href="{{ h.name }}.{{ f }}.cdx.json">{{ f }}</a>{% endfor %}</div>
-  {% if h.cbom_stats.by_status | default({}) %}<div class="note">in use: {% for k, v in h.cbom_stats.by_status.items() %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
-
-  {% if c.findings | default([]) %}<h4>Findings</h4>
-  <table><tr><th>Severity</th><th>Area</th><th>Asset</th><th>Issue</th><th>What to do</th></tr>
-  {% for f in c.findings %}<tr><td><span class="pill {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.area }}</td><td class="mono">{{ f.asset | e }}</td><td>{{ f.issue | e }}</td><td>{{ f.fix | e }}</td></tr>{% endfor %}
-  </table>{% endif %}
-
-  {% if h.proofs %}<h4>Proofs (verification from the outside)</h4>
-  <table><tr><th>Result</th><th>Proof</th><th>Expected / observed</th></tr>
-  {% for p in h.proofs %}<tr><td><span class="pill {{ p.result }}">{{ p.result }}</span></td><td>{{ p.label | e }}</td><td><div>expected: {{ p.expected | e }}</div><div>observed: <span class="mono">{{ p.observed | e }}</span></div>{% if p.evidence %}<div class="ev">{{ p.evidence | select | join('\n') | e }}</div>{% endif %}</td></tr>{% endfor %}
-  </table>{% endif %}
-</div>
+<h2>Technical details</h2>
+<p>Open these when someone asks how the numbers were made.</p>
+{% if c.bigip is defined %}<details><summary>BIG-IP configuration</summary><table><tbody>
+<tr><td>Release</td><td class="mono">BIG-IP {{ c.bigip.version }} build {{ c.bigip.build }}</td></tr>
+<tr><td>Cipher rule groups</td><td class="mono">{{ c.bigip.dh_groups | default('?') }}</td></tr>
+<tr><td>BIG-IP to {{ c.bigip.backend }}</td><td class="mono">{{ c.bigip.server_side or 'not observed' }}{% if c.bigip.server_protocol %} {{ c.bigip.server_protocol }}{% endif %}, app server policy {{ c.bigip.backend_policy or '?' }}</td></tr>
+<tr><td>Request through the virtual server</td><td class="mono">HTTP {{ c.bigip.http_status or 'none' }}</td></tr>
+<tr><td>Management HTTPS (8443)</td><td class="mono">{{ c.bigip.mgmt_group or '?' }}</td></tr></tbody></table></details>{% endif %}
+{% if c.windows is defined %}<details><summary>Windows TLS and crypto settings</summary><table><tbody>
+<tr><td>Build</td><td class="mono">26100.{{ c.windows.ubr }} (hybrid TLS needs {{ c.windows.min_ubr }} or later)</td></tr>
+<tr><td>First TLS group</td><td class="mono">{{ c.windows.first_curve | default('default', true) }}</td></tr>
+<tr><td>Hybrid groups on</td><td class="mono">{{ c.windows.hybrid_enabled | join(', ') or 'none' }}</td></tr></tbody></table></details>{% endif %}
+{% if c.endpoints | default([]) %}<details><summary>HTTPS services found</summary><div class="scroll"><table><thead><tr><th>Port</th><th>Default key exchange</th><th>Protocol</th><th>Certificate</th></tr></thead><tbody>
+{% for e in c.endpoints %}<tr><td>{{ e.port }}</td><td class="mono">{{ e.kex | default('?', true) }}</td><td>{{ e.protocol | default('', true) }}</td><td class="mono">{{ e.cert.key | default('?', true) }}{% if e.pq_cert %} + {{ e.pq_cert.key }}{% endif %}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+{% if h.scan %}<details><summary>Scanner results</summary><table><tbody>
+<tr><td>Ansible (TLS client tests)</td><td class="mono">{{ h.scan.native_groups | default([]) | join(', ') or 'none' }}</td></tr>
+<tr><td>CBOMkit-theia (certificates and config files)</td><td>{% if h.scan.cbomkit | default(none) %}{{ h.scan.cbomkit.components }} components{% else %}{{ h.scan.cbomkit_note | default('not run') | e }}{% endif %}</td></tr>
+<tr><td>Sonar cryptography (application source code)</td><td>{% if h.scan.sonar | default(none) %}{{ h.scan.sonar.components }} components{% else %}{{ h.scan.sonar_note | default('not run') | e }}{% endif %}</td></tr></tbody></table></details>{% endif %}
+<details><summary>Cryptographic bill of materials (CBOM), {{ h.cbom_stats.crypto_assets | default(0) }} assets</summary>
+<p>CycloneDX 1.6 files. Each algorithm carries its FIPS 140-3 status.</p>
+{% set fname = {'before.cbom': 'Before', 'after.cbom': 'After', 'cbom.merged': 'Merged (all scanners)', 'scan.cbomkit.cbom': 'CBOMkit-theia', 'scan.sonar.cbom': 'Sonar cryptography'} %}
+{% for x in h.files | default([]) %}<a class="chip" href="{{ h.name }}.{{ x }}.cdx.json">{{ fname[x] | default(x) }}</a>{% endfor %}</details>
 {% endfor %}
-
-<h2>Evidence pack</h2>
-<p>Every JSON document of this run (preflight, inventories, scanner output, CBOMs, proofs) is in <a href="evidence/">evidence/</a>, listed in a SHA-256 manifest signed with {{ ev.algorithm | default('ML-DSA-87') }}: <b>{{ ev.signature | default('-') }}</b>.</p>
-<div class="ev">cd evidence && openssl pkeyutl -verify -rawin -pubin -inkey signing.pub.pem -in MANIFEST.sha256 -sigfile MANIFEST.sha256.sig</div>
+<details><summary>Signed evidence pack: {{ 'signature verified' if 'Verified' in (ev.signature | default('')) else 'signature NOT verified' }}</summary>
+<p>All {{ ev.files | default('?') }} JSON files of this run are in <a href="evidence/">evidence/</a>, listed in a SHA-256 manifest signed with {{ ev.algorithm | default('ML-DSA-87') }}. To check it yourself:</p>
+<pre>cd evidence && sha256sum -c MANIFEST.sha256
+openssl pkeyutl -verify -rawin -pubin -inkey signing.pub.pem -in MANIFEST.sha256 -sigfile MANIFEST.sha256.sig</pre></details>
+<details><summary>Standards this relates to</summary><table><tbody>
+<tr><td>FIPS 203 (ML-KEM)</td><td>Key exchange. The hybrid groups in this report combine it with a classical curve.</td></tr>
+<tr><td>FIPS 204 (ML-DSA)</td><td>Signatures and certificates. Tracked separately from key exchange.</td></tr>
+<tr><td>FIPS 140-3</td><td>Validation of the crypto module itself.</td></tr>
+<tr><td>NIST IR 8547, CNSA 2.0</td><td>The timelines for retiring classical public-key algorithms.</td></tr></tbody></table></details>
 </main>
-<footer>{{ m.kit }} &middot; Red Hat Ansible Automation Platform 2.7 &middot; evidence for discussion, not a compliance determination</footer>
+<footer>Red Hat Ansible Automation Platform 2.7 &middot; {{ m.kit }} &middot; profile {{ m.profile | upper }} &middot; This is evidence for discussion, not a compliance determination.</footer>
 </body>
 </html>

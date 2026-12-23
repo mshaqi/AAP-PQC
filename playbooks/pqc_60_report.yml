@@ -7,7 +7,7 @@
   tasks:
     - name: Load this host's evidence
       ansible.builtin.include_tasks: tasks/common/load.yml
-      loop: [preflight, before.summary, before.cbom, scan.summary, scan.cbomkit.cbom, scan.sonar.cbom, remediate, after.summary, after.cbom, proofs]
+      loop: [preflight, before.summary, before.raw, before.cbom, scan.summary, scan.cbomkit.cbom, scan.sonar.cbom, remediate, after.summary, after.raw, after.cbom, proofs]
       loop_control:
         loop_var: ev_name
 
@@ -31,6 +31,8 @@
           before: "{{ pqc_ev['before.summary'] }}"
           after: "{{ pqc_ev['after.summary'] }}"
           current: "{{ pqc_ev['after.summary'] or pqc_ev['before.summary'] }}"
+          before_tls: "{{ (pqc_ev['before.raw'] or {}).tls | default({}) }}"
+          after_tls: "{{ (pqc_ev['after.raw'] or {}).tls | default({}) }}"
           proofs: "{{ pqc_ev['proofs'] or [] }}"
           preflight: "{{ pqc_ev['preflight'] or [] }}"
           remediate: "{{ pqc_ev['remediate'] }}"

@@ -25,9 +25,11 @@ if (-not (Get-NetFirewallRule -DisplayName 'AAP-PQC HTTPS 443' -ErrorAction Sile
 }
 $page = 'C:\inetpub\wwwroot\index.html'
 Set-Content -Path $page -Value "<html><body><h1>$OrgName - Windows Server 2025 (IIS / Schannel)</h1><p>AAP-PQC demo service</p></body></html>"
+# Get-TlsEccCurve emits its list as ONE object; ForEach-Object unrolls it into the group names
+$on = @(Get-TlsEccCurve | ForEach-Object { $_ })
 foreach ($g in @('X25519_MLKEM768', 'SecP256r1_MLKEM768', 'SecP384r1_MLKEM1024')) {
-    if (@(Get-TlsEccCurve) -contains $g) { Disable-TlsEccCurve -Name $g; $changed = $true }
+    if ($on -contains $g) { Disable-TlsEccCurve -Name $g; $changed = $true }
 }
 if ($changed) { & iisreset.exe /restart | Out-Null }
 $Ansible.Changed = $changed
-$Ansible.Result = [ordered]@{ thumbprint = $cert.Thumbprint; curves = @(Get-TlsEccCurve) }
+$Ansible.Result = [ordered]@{ thumbprint = $cert.Thumbprint; curves = @(Get-TlsEccCurve | ForEach-Object { $_ }) }

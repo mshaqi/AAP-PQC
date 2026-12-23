@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stateful fake AWS CLI for tests/test_aws_lab.sh. State: $SIM/aws.json, log: $SIM/aws.log.
-Knobs (env): NOT_SUBSCRIBED=1 (F5 Marketplace), DRYRUN_DENIED=1, SCP_DENY_TYPE=<type>, NO_DEFAULT_VPC=1, LOW_QUOTA=1, FAIL_CREDS=1, COPY_FAIL=1 (copy-image refused)."""
+Knobs (env): NOT_SUBSCRIBED=1 (F5 Marketplace), DRYRUN_DENIED=1, SCP_DENY_TYPE=<type>, NO_DEFAULT_VPC=1, LOW_QUOTA=1, DEPLOY_FAIL=1, FAIL_CREDS=1, COPY_FAIL=1 (copy-image refused)."""
 import fnmatch, json, os, re, sys
 
 SIM = os.environ["SIM"]
@@ -138,6 +138,7 @@ elif (svc, op) == ("cloudformation", "deploy"):
     name = opt("--stack-name")
     tpl = opt("--template-file")
     if not tpl or not os.path.exists(tpl): err("template not found")
+    if os.environ.get("DEPLOY_FAIL"): err("Failed to create/update the stack.", 255)
     params = {}
     if "--parameter-overrides" in args:
         for a in args[args.index("--parameter-overrides") + 1:]:
@@ -183,7 +184,7 @@ elif (svc, op) == ("cloudformation", "describe-stacks"):
     elif p: out(s["params"].get(p.group(1), ""))
     else: out("{}")
 elif (svc, op) == ("cloudformation", "describe-stack-events"):
-    out("AapInstance", "simulated failure")
+    out("BigIpInstance", "simulated failure")
 elif (svc, op) == ("cloudformation", "delete-stack"):
     name = opt("--stack-name"); s = st["stacks"].pop(name, None)
     if s:

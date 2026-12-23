@@ -68,4 +68,4 @@
       dh_groups_before: "{{ pqc_bigip.rule.dh_groups }}"
       dh_groups_tried: "{{ pqc_bigip_dh_after }}"
       accepted: >-
-        {{ (pqc_bigip_dh.results | default([])) | selectattr('status', 'equalto', 200) | map(attribute='item') | list }}
+        {{ (pqc_bigip_dh.results | default([])) | selectattr('status', 'defined') | selectattr('status', 'equalto', 200) | map(attribute='item') | list }}
