@@ -73,6 +73,7 @@ class MockController:
         self.db = {}
         self.assoc = {}       # (res, id, sub) -> [ids]
         self.surveys = {}     # (res, id) -> spec
+        self.answers = []     # extra_vars of every launch
         self.ids = {}
         self.errors = []      # every 4xx the API sent, for the test to report
         self.launched = []
@@ -292,8 +293,16 @@ class MockController:
             if method == "GET":
                 return 200, {"ask_variables_on_launch": obj.get("ask_variables_on_launch", False), "survey_enabled": obj.get("survey_enabled", False),
                              "variables_needed_to_start": [], "credential_needed_to_start": False, "inventory_needed_to_start": False}
+            answers = body.get("extra_vars") or {}
+            spec = self.surveys.get((res, oid), {}).get("spec", []) if obj.get("survey_enabled") else []
+            missing = ["'%s' value missing" % q["variable"] for q in spec if q.get("required") and q["variable"] not in answers]
+            missing += ["Value %s for '%s' expected to be one of %s." % (answers[q["variable"]], q["variable"], q["choices"]) for q in spec
+                        if q.get("type") == "multiplechoice" and q["variable"] in answers and answers[q["variable"]] not in q["choices"]]
+            if missing:   # AAP never fills in a survey default for an API launch
+                raise APIError(400, {"variables_needed_to_start": missing})
             job = self._job("workflow_jobs" if res == "workflow_job_templates" else "jobs", obj)
             self.launched.append(obj["name"])
+            self.answers.append(answers)
             return 201, dict(job, ignored_fields={}, **{"workflow_job" if res == "workflow_job_templates" else "job": job["id"]})
         if sub == "survey_spec":
             if method == "GET":
@@ -371,7 +380,10 @@ class MockController:
                 if not u.path.startswith(PREFIX):
                     return self._send(404, {"detail": "Not found: %s (expected %s...)" % (u.path, PREFIX)})
                 n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+                try:
+                    body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+                except ValueError as e:
+                    return self._send(400, {"detail": "JSON parse error - %s" % e})
                 query = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
                 try:
                     code, out = mock.handle(method, u.path, query, body)

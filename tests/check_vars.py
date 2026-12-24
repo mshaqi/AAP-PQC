@@ -123,7 +123,7 @@ def main():
     template_vars = {"model", "pqc_index_runs"}  # passed with vars: on the template task
     missing = [n for n in missing if n not in template_vars]
     # a variable that is only ever read through | default(...) is optional by design
-    corpus = "\n".join(line for f in files + glob.glob(os.path.join(PB, "templates", "*.j2"))
+    corpus = "\n".join(line for f in files + glob.glob(os.path.join(PB, "templates", "*.j2")) + glob.glob(os.path.join(PB, "group_vars", "*.yml"))
                         for line in open(f).read().splitlines() if not line.lstrip().startswith("#"))
     optional = []
     for n in missing:

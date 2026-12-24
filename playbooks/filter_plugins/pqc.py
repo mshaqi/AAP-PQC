@@ -1278,7 +1278,8 @@ def pqc_bigip_facts(answers, names=None):
         "rule": {"name": names.get("rule"), "exists": bool(rule), "dh_groups": rule.get("dhGroups"), "cipher": rule.get("cipher"),
                  "signature_algorithms": rule.get("signatureAlgorithms")},
         "clientssl": prof(cssl, "clientssl"), "serverssl": prof(sssl, "serverssl"),
-        "virtual": {"name": names.get("virtual"), "exists": bool(vs), "destination": vs.get("destination"), "pool": vs.get("pool")},
+        "virtual": {"name": names.get("virtual"), "exists": bool(vs), "destination": vs.get("destination"), "pool": vs.get("pool"),
+                    "translate_address": vs.get("translateAddress") or "?", "translate_port": vs.get("translatePort") or "?"},
         "fips": str(fips.get("value") or "").lower() in ("true", "enable", "enabled", "yes"),
     }
 
@@ -1367,21 +1368,28 @@ def pqc_net_assess(bigip, backend=None, tls=None, meta=None, tls_mgmt=None):
     c.append({"id": "server_side", "label": "BIG-IP to the app server (%s) uses hybrid ML-KEM" % (backend.get("backend") or "backend"),
               "result": "pass" if backend.get("hybrid") else ("fail" if backend.get("group") else "na"),
               "detail": "%s (app server crypto policy %s)" % (backend.get("group") or "not observed", backend.get("backend_policy") or "?")})
+    flows = str(backend.get("http_status") or "").startswith(("2", "3"))
+    no_translation = (bigip.get("virtual") or {}).get("translate_address") == "disabled"
     c.append({"id": "traffic", "label": "Requests flow through the virtual server to the app",
-              "result": "pass" if str(backend.get("http_status") or "").startswith(("2", "3")) else ("fail" if backend else "na"),
-              "detail": "HTTP %s" % (backend.get("http_status") or "none")})
+              "result": "pass" if flows else ("fail" if backend else "na"),
+              "detail": "HTTP %s%s" % (backend.get("http_status") or "none", " (address translation is off)" if no_translation and not flows else "")})
     f = s["findings"]
     if not capable:
         f.append({"severity": "high", "area": "Release", "asset": "%s BIG-IP %s" % (host, ver),
                   "issue": "This TMOS release has no ML-KEM for TLS.", "fix": "Upgrade to BIG-IP 17.5.1 or later (21.1+ for NIST-curve hybrids)."})
+    if backend and not flows:
+        f.append({"severity": "high", "area": "Application traffic", "asset": "%s virtual server %s" % (host, (bigip.get("virtual") or {}).get("name") or "?"),
+                  "issue": "Clients finish the TLS handshake, but no request reaches the app server (HTTP %s)." % (backend.get("http_status") or "none"),
+                  "fix": "Turn address translation on for the virtual server (this job does it in apply mode)." if no_translation else
+                         "Check the pool member, the route from the BIG-IP to the app server and the server-ssl profile."})
     if not hybrids:
         f.append({"severity": "high", "area": "TLS", "asset": "%s virtual server %s" % (host, (bigip.get("virtual") or {}).get("name") or "?"),
                   "issue": "Client-side key exchange is classical (%s): recorded traffic can be decrypted later." % (dflt.get("group") or "?"),
-                  "fix": "Cipher rule dh-groups X25519MLKEM768 first (21.1+: also P256rMLKEM768:P384rMLKEM1024), TLS 1.3 on in the client-ssl profile."})
+                  "fix": "Cipher rule dh-groups X25519MLKEM768 first (21.1+: also P256MLKEM768:P384MLKEM1024), TLS 1.3 on in the client-ssl profile."})
     if capable and not nist_capable:
         f.append({"severity": "medium", "area": "FIPS clients", "asset": "%s NIST-curve hybrids" % host,
                   "issue": "FIPS-mode clients offer the NIST-curve hybrids (SecP256r1MLKEM768, SecP384r1MLKEM1024); BIG-IP %s does not, so they fall back to %s." % (ver, nist.get("group") or "classical key exchange"),
-                  "fix": "BIG-IP 21.1 adds P256rMLKEM768 and P384rMLKEM1024."})
+                  "fix": "BIG-IP 21.1 adds P256MLKEM768 and P384MLKEM1024."})
     if hybrids and _known_tls12_bug(ver, meta.get("tls12_bug_fixed")):
         f.append({"severity": "high", "area": "TLS 1.2 clients", "asset": "%s BIG-IP %s" % (host, ver),
                   "issue": "F5 bug ID 2064505: TLS 1.2 handshakes fail when hybrid groups precede classical ones in the cipher rule.",

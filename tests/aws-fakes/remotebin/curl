@@ -77,10 +77,20 @@ elif "/api/controller/v2/" in url:
     elif p == "/job_templates/" and "name" in qs:
         body = {"results": [{"id": 9}]} if qs["name"][0].startswith("PQC |") else {"results": []}
     elif re.match(r"^/(workflow_job_templates|job_templates)/\d+/launch/$", p):
+        data = args[args.index("--data") + 1] if "--data" in args else "{}"
+        try:
+            given = json.loads(data).get("extra_vars", {})
+        except ValueError:
+            given = None
+        if given is None or "pqc_scanner" not in given:   # as AAP: broken JSON, or a required survey answer is missing
+            print(json.dumps({"variables_needed_to_start": ["'pqc_scanner' value missing"]} if given is not None else {"detail": "JSON parse error"}))
+            sys.exit(22)
         launched = remote.setdefault("launched", [])
         launched.append({"path": p, "data": args[args.index("--data") + 1] if "--data" in args else None})
         json.dump(remote, open(RF, "w"))
         body = {"id": 101}
+    elif re.match(r"^/(workflow_job_templates|job_templates)/\d+/survey_spec/$", p):
+        body = {"spec": [{"variable": "pqc_org_name", "required": True, "default": "Agency"}, {"variable": "pqc_scanner", "required": True, "default": "all"}]}
     elif re.match(r"^/(workflow_jobs|jobs)/101/$", p): body = {"status": "successful"}
     elif p == "/workflow_jobs/101/workflow_nodes/":
         body = {"results": [{"summary_fields": {"job": {"status": "successful", "name": "PQC | RHEL | %d x" % i}}} for i in range(1, 7)]}

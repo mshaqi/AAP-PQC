@@ -59,5 +59,48 @@
     bigip_body: "{{ obj.body }}"
     bigip_create_only: "{{ obj.create_only | default(false) }}"
 
+- name: Before | the virtual server sends requests to the app
+  ansible.builtin.include_tasks: forwarding.yml
+
 - name: Before | save
   ansible.builtin.include_tasks: bigip_save.yml
+
+- name: Before | a request reaches the app through the BIG-IP
+  ansible.builtin.command: >-
+    curl -sk --max-time 10 -o /dev/null -w '%{http_code}' https://{{ pqc_address }}:{{ pqc_bigip_vip_port }}/
+  register: pqc_bigip_through
+  until: pqc_bigip_through.stdout is match('[23]')
+  retries: 8
+  delay: 3
+  changed_when: false
+  failed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+
+- name: Before | why requests do not reach the app
+  when: pqc_bigip_through.stdout is not match('[23]')
+  block:
+    - name: Before | what the BIG-IP itself gets from the app server
+      ansible.builtin.uri:
+        url: "{{ pqc_bigip_api }}/util/bash"
+        method: POST
+        url_username: "{{ pqc_bigip_user }}"
+        url_password: "{{ pqc_bigip_password }}"
+        force_basic_auth: true
+        validate_certs: false
+        body_format: json
+        body:
+          command: run
+          utilCmdArgs: "-c 'curl -sk -o /dev/null -w %{http_code} --max-time 5 https://{{ hostvars[pqc_bigip_backend].ansible_host }}:{{ pqc_bigip_backend_port }}/'"
+        status_code: [200, 400, 401, 403, 404]
+      register: pqc_bigip_self
+      failed_when: false
+
+    - name: Before | current settings
+      ansible.builtin.include_tasks: bigip_facts.yml
+
+    - name: Before | the app is not reachable through the BIG-IP
+      ansible.builtin.debug:
+        msg:
+          - "WARNING: https://{{ pqc_address }}:{{ pqc_bigip_vip_port }}/ answers HTTP {{ pqc_bigip_through.stdout | default('none', true) }}, so the report will show 'Application traffic' as not ready."
+          - "virtual server: {{ pqc_bigip.virtual }}"
+          - "BIG-IP to the app server directly: HTTP {{ (pqc_bigip_self.json | default({})).commandResult | default('no answer') }}"

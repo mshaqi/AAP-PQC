@@ -1,6 +1,23 @@
 ---
-# LAB | Reset: back to the "before" state for the next audience (same as Prepare targets).
+# LAB | Reset: back to the "before" state (same as Prepare targets).
 #   -e pqc_prepare=rhel|fips|windows|network to reset one platform.
+# The end-to-end workflows run it first for their own platform, so every run starts from the old state. pqc_reset_now
+# (group_vars/all.yml) decides: a workflow skips the reset in check mode, when the survey says to keep the machine as it is,
+# or on an inventory that is not this lab.
+- name: "RESET | what will happen"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Reset or keep
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('RESET: ' ~ (pqc_prepare | default('all')) ~ ' goes back to the old, non-PQC state')
+             if pqc_reset_now | bool else
+             ('NOTHING TO RESET: ' ~
+              ('check mode never changes a machine' if pqc_remediation_mode != 'apply' else
+               ('the survey says to keep the machine as it is' if not (pqc_start_fresh | bool) else
+                'this inventory is not marked as the lab'))) }}
+
 - name: "RESET | FIPS host: remove the optional hybrid-only subpolicy module"
   hosts: fips_piv
   gather_facts: false
@@ -10,7 +27,10 @@
       ansible.builtin.file:
         path: "/etc/crypto-policies/policies/modules/{{ pqc_fips_hybrid_only_module }}.pmod"
         state: absent
-      when: pqc_prepare | default('all') in ['all', 'fips']
+      when:
+        - pqc_reset_now | bool
+        - pqc_prepare | default('all') in ['all', 'fips']
 
 - name: "RESET | Back to the before state"
   ansible.builtin.import_playbook: lab_20_prepare_targets.yml
+  when: pqc_reset_now | bool

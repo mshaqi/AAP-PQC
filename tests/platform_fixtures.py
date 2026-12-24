@@ -165,7 +165,7 @@ def bigip_facts(phase, version="17.5.1.2"):
     after = phase == "after"
     dh = "P256:X25519:P384"
     if after:
-        dh = ("X25519MLKEM768:P256rMLKEM768:P384rMLKEM1024:P256:X25519:P384" if version.startswith("21.")
+        dh = ("X25519MLKEM768:P256MLKEM768:P384MLKEM1024:P256:X25519:P384" if version.startswith("21.")
               else "X25519MLKEM768:P256:X25519:P384")
     prof = lambda n: {"name": n, "exists": True, "cipher_group": "/Common/pqc_group", "ciphers": "none",
                       "options": ["dont-insert-empty-fragments"], "tls13": True, "cert": "/Common/default.crt", "parent": "/Common/clientssl"}

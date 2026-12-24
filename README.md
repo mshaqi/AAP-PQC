@@ -54,7 +54,7 @@ git clone https://github.com/mshaqi/AAP-PQC.git && cd AAP-PQC
 |---|---|
 | Workflows (surveyed) | `PQC \| E2E \| RHEL`, `PQC \| E2E \| RHEL FIPS+PIV`, `PQC \| E2E \| Windows`, `PQC \| E2E \| Network`, `PQC \| Lab \| Bootstrap` |
 | Job templates | 4 lab templates + 6 phases × 4 platforms: `1 Preflight`, `2 Discover`, `3 Scan`, `4 Remediate`, `5 Verify`, `6 Report` |
-| Survey questions | scanner (`native`, `cbomkit`, `sonar`, `all`), remediation mode (`apply`/`check`), profile (`nist`/`cnsa2`), FIPS hybrid-only (opt-in), TPA upload, strict verify, organization name |
+| Survey questions | start from the old state (`true`/`false`), scanner (`native`, `cbomkit`, `sonar`, `all`), remediation mode (`apply`/`check`), profile (`nist`/`cnsa2`), FIPS hybrid-only (opt-in), TPA upload, strict verify, organization name |
 | Inventory `PQC Lab` | groups `tools`, `rhel_targets`, `fips_piv`, `windows`, `f5_bigip`, `bigip_backends` |
 | Credentials | Linux SSH (machine), Windows, BIG-IP API (iControl REST admin), Lab Secrets (SonarQube), TPA (OIDC), Galaxy, Red Hat registry; custom credential types inject secrets as environment variables, never into the repository |
 | Project / EE | this repository, `ee-supported-rhel9` from AAP 2.7 (BIG-IP is driven with `ansible.builtin.uri`, no extra collection) |
@@ -62,6 +62,11 @@ git clone https://github.com/mshaqi/AAP-PQC.git && cd AAP-PQC
 The workflow surveys pick the scanner: **AAP native** (the TLS and SSH client matrix run from AAP and the
 tools server) or an external one. Each workflow writes the report even when verification fails, and
 every node in a workflow run shares one evidence folder (`wf<workflow job id>`).
+
+Every end-to-end workflow starts with `PQC | Lab | 9 Reset to before` for its own platform, so you can run it again and
+again and always go from the old state to the new one. It does not reset in check mode, when you answer `false` to *Start
+from the old (non-PQC) state?*, or on an inventory without `pqc_lab_inventory: true` (only the lab inventory has it), so
+the same workflows are safe to point at other machines.
 
 ## Scanners
 
@@ -124,11 +129,12 @@ actually receives, the same run with the real `ansible.controller` modules again
 that enforces the AAP rules the configuration touches (set `PQC_CONTROLLER_COLLECTIONS` to a directory holding
 `ansible_collections/ansible/controller`, for example the upstream `awx_collection` built with its
 `tools/template_galaxy.yml -e collection_namespace=ansible -e collection_package=controller`), the parser/expression tests with Ansible's own
-templating, the build script against a fake AWS account (102 checks), an integration test that
+templating, the build script against a fake AWS account (103 checks), a launch test
+that sends every survey the way `run` does and makes sure AAP would accept it, an integration test that
 issues the lab certificates with the real task files and probes OpenSSL 3.5 servers for every
 platform, validates every CBOM against the CycloneDX 1.6 schema, and runs the report playbook for all
 four platforms including the ML-DSA-87 signature check, and the whole network workflow (before state, reset,
-six phases, check mode, BIG-IP 17.5.1 and 21.1, a BIG-IP that is not ready, too old or has another password)
+six phases, the same workflow twice in a row, a virtual server that does not forward, check mode, BIG-IP 17.5.1 and 21.1, a BIG-IP that is not ready, too old or has another password)
 with the real playbooks against a stand-in BIG-IP that serves iControl REST and hybrid TLS.
 
 Before building, `./aws/aap-pqc-lab.sh plan` checks the parts of AWS that tests cannot: your account's

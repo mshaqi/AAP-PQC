@@ -22,6 +22,7 @@ controller_inventories:
     organization: Default
     variables:
       pqc_org_name: Agency
+      pqc_lab_inventory: true   # allows the end-to-end workflows to reset these machines to the old state first
 
 controller_hosts:
   - name: tools-server

@@ -54,6 +54,10 @@
         that: pqc_bigip_dh.results | selectattr('status', 'equalto', 200) | list | length > 0
         fail_msg: "BIG-IP {{ pqc_bigip.version }} rejected every hybrid group string (needs 17.5.1 or later)."
 
+    - name: Remediate | requests must reach the app (repairs a virtual server that does not forward)
+      ansible.builtin.include_tasks: forwarding.yml
+      when: pqc_bigip.virtual.translate_address != 'enabled'
+
     - name: Remediate | save
       ansible.builtin.include_tasks: bigip_save.yml
 

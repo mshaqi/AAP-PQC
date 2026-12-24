@@ -19,6 +19,7 @@ step "variables used are defined"  python3 tests/check_vars.py
 step "config as code"              python3 tests/test_casc.py
 step "config as code, run"         python3 tests/test_casc_run.py
 step "config as code, real modules" python3 tests/test_casc_real.py   # PQC_CONTROLLER_COLLECTIONS=<dir with ansible_collections/ansible/controller>
+step "launch every survey (API)"   python3 tests/test_launch.py
 step "parsers and expressions"     python3 tests/test_expressions.py
 step "AWS build script (fake AWS)" bash tests/test_aws_lab.sh
 step "integration (OpenSSL 3.5)"   python3 tests/test_integration.py

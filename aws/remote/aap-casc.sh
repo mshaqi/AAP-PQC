@@ -15,7 +15,7 @@ set -euo pipefail
 W="$HOME/pqc"
 REPO="$W/repo"
 EE=registry.redhat.io/ansible-automation-platform-27/ee-supported-rhel9:latest
-URL=https://aap.pqc.lab
+URL="${PQC_AAP_URL:-https://aap.pqc.lab}"
 API="$URL/api/controller/v2"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -41,13 +41,16 @@ apply() {
     "$EE" ansible-playbook casc/configure.yml -e @casc/secrets.yml -e "pqc_casc_launch_bootstrap=$boot"
 }
 
-api() {  # api <GET|POST> <path> [json]
-  curl -ksS --fail-with-body -u "admin:$AAP_ADMIN_PASSWORD" -H 'Content-Type: application/json' \
-    -X "$1" "$API$2" ${3:+--data "$3"}
+api() {  # api <GET|POST> <path> [json] : prints the answer; a refused request says why
+  local out rc=0
+  out="$(curl -ksS --fail-with-body -u "admin:$AAP_ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+           -X "$1" "$API$2" ${3:+--data "$3"})" || rc=$?
+  if [ "$rc" -ne 0 ]; then echo "ERROR: AAP refused $1 $2: ${out:0:600}" >&2; return "$rc"; fi
+  printf '%s\n' "$out"
 }
 
 launch() {
-  local name="${1:-}" extra="${2:-}" enc kind id job status i=0
+  local name="${1:-}" extra="${2:-}" enc kind id job status i=0 answers body
   [ -n "$name" ] || die "usage: launch <workflow or job template name> [extra_vars json]"
   enc="$(jq -rn --arg n "$name" '$n|@uri')"
   for kind in workflow_job_templates job_templates; do
@@ -55,7 +58,13 @@ launch() {
     [ -n "$id" ] && break
   done
   [ -n "$id" ] || die "no workflow or job template named '$name'"
-  job="$(api POST "/$kind/$id/launch/" "${extra:+{\"extra_vars\": $extra}}" | jq -r '.id')"
+  # The AAP UI fills in the survey's defaults; the API does not and refuses a launch without them.
+  answers="$(api GET "/$kind/$id/survey_spec/" \
+    | jq -c '[.spec[]? | select(.default != null and .default != "") | {key: .variable, value: .default}] | from_entries')"
+  [ -n "$extra" ] || extra='{}'
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$extra" || die "the answers must be a JSON object, for example '{\"pqc_scanner\": \"native\"}'"
+  body="$(jq -cn --argjson a "$answers" --argjson b "$extra" '{extra_vars: ($a + $b)}')"
+  job="$(api POST "/$kind/$id/launch/" "$body" | jq -r '.id')"
   [ -n "$job" ] && [ "$job" != null ] || die "launch refused"
   local jobs=jobs ui=playbook
   if [ "$kind" = workflow_job_templates ]; then jobs=workflow_jobs; ui=workflow; fi

@@ -982,6 +982,7 @@ cmd_run() {
   need_lab
   local q_name q_extra
   q_name="$(printf '%q' "$name")"; q_extra="$(printf '%q' "$extra")"
+  scpc "$HERE/remote/aap-casc.sh" pqc-aap:pqc/   # this copy of the kit may be newer than the last up
   sshc pqc-aap "pqc/aap-casc.sh launch $q_name $q_extra" | sed "s#https://aap.pqc.lab#https://$(stack_out AapPublicIp)#"
   printf '  Reports: https://%s/reports/\n' "$(stack_out ToolsPublicIp)"
 }

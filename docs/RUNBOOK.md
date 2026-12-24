@@ -153,7 +153,10 @@ offers ML-KEM too. Without it the clients' side is fixed and the BIG-IP to app s
 
 Each run ends with the report URL. The talk track is in [DEMO-SCRIPT.md](DEMO-SCRIPT.md).
 
-Reset for the next audience: `./aws/aap-pqc-lab.sh run reset` (or the job template `PQC | Lab | 9 Reset to before`).
+Every workflow first resets its own platform to the old state, so each run goes from before to after, even twice in a row.
+To see a machine as it is now, answer `false` to *Start from the old (non-PQC) state?*, or
+`./aws/aap-pqc-lab.sh run rhel '{"pqc_start_fresh": "false"}'`. Check mode never resets or changes a machine. To put every
+machine back at once: `./aws/aap-pqc-lab.sh run reset` (job template `PQC | Lab | 9 Reset to before`).
 
 ## 9. Day 2
 
@@ -204,4 +207,6 @@ snapshot, local lab folder), asks you to type `clean`, deletes it, then re-queri
 | `could not set the BIG-IP admin password` | first boot not finished, or neither the instance-ID password nor SSH as admin worked | EC2 > aap-pqc-bigip > Get system log; `./aws/aap-pqc-lab.sh ssh bigip` then `modify auth user admin password <the one secrets shows>`; `up` again |
 | BIG-IP preflight: not ready | pay-as-you-go licensing still running after first boot | wait 5 minutes, rerun the job |
 | Network proof `server-side` is WARN | the app server (rhel10) still has `DEFAULT:NO-PQ` | run `PQC | E2E | RHEL` first, then the network workflow again |
+| The report starts at 100% | the machine was already fixed and the workflow did not reset it: check mode, `pqc_start_fresh=false`, or AAP still has the workflows of an older kit | `./aws/aap-pqc-lab.sh casc` once after you push a new kit, then run again |
+| F5 report: *Application traffic* not ready, `HTTP 000` | a virtual server on 0.0.0.0 starts with address translation off (F5 bug ID 639049), so requests never reach the app server | fixed in this kit: `run network` repairs it. If it stays, open the job `PQC \| Lab \| 9 Reset to before`: it prints what the BIG-IP itself gets from the app server |
 | `fips-piv` FIPS mode OFF | image built without **Enable FIPS mode** | rebuild the image ([GREEN-IMAGE.md](GREEN-IMAGE.md)) |

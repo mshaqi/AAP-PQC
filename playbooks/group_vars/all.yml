@@ -19,6 +19,16 @@ pqc_platform_labels:
 # Remediation: apply = change the systems, check = report what would change
 pqc_remediation_mode: apply
 
+# End-to-end workflows start with 'Lab | 9 Reset to before' for their platform, so every run goes from the old state to the
+# new one. Inside a workflow it only resets when the survey says so, never in check mode, and only on an inventory that is
+# marked as this lab. Launched alone, it always resets. The mark, pqc_lab_inventory, is an inventory variable
+# (casc/vars/20_project_inventory.yml) and has no default here: a default in this file would win over the inventory.
+pqc_start_fresh: true
+pqc_in_workflow: "{{ awx_workflow_job_id | default('', true) | string | length > 0 }}"
+pqc_reset_now: >-
+  {{ (not pqc_in_workflow | bool)
+     or ((pqc_start_fresh | bool) and pqc_remediation_mode == 'apply' and (pqc_lab_inventory | default(false) | bool)) }}
+
 # Scanner selection (survey): native | cbomkit | sonar | all
 pqc_scanner: native
 pqc_tpa_upload: false
@@ -134,7 +144,7 @@ pqc_windows_min_ubr: 33158        # Windows Server 2025 build 26100.33158 = KB50
 
 # --- network: F5 BIG-IP VE (TLS 1.3 virtual server in front of the rhel10 app) -------------
 # BIG-IP 17.5.1+ offers hybrid ML-KEM (X25519MLKEM768) on client-side and server-side TLS 1.3;
-# 21.1+ adds the NIST-curve hybrids (P256rMLKEM768, P384rMLKEM1024). Management REST is on 8443
+# 21.1+ adds the NIST-curve hybrids (P256MLKEM768, P384MLKEM1024; checked live on 21.1.0.4). Management REST is on 8443
 # (single-NIC BIG-IP VE); the virtual server listens on 443 and forwards to rhel10:443.
 pqc_bigip_mgmt_port: 8443
 pqc_bigip_api: "https://{{ pqc_address }}:{{ pqc_bigip_mgmt_port }}/mgmt/tm"

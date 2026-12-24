@@ -7,7 +7,9 @@ f5-appsvcs-extension, terraform-provider-bigip) and tmsh output, including what 
   group, references to missing objects, creating what exists, 'address' when an existing pool member is modified.
 Data plane: once virtual server, pool, profiles, cipher group and rule exist, clients reach an OpenSSL 3.5 server
 that offers the groups of the cipher rule, and every connection makes a server-side handshake with the app server,
-logged the way nginx does ($ssl_curve prints groups it has no name for as hex)."""
+logged the way nginx does ($ssl_curve prints groups it has no name for as hex).
+A virtual server on 0.0.0.0 starts with address translation off, whatever the create request says (F5 bug ID 639049):
+clients finish their TLS handshake, but no request reaches the pool, so they get no answer (curl: HTTP 000)."""
 import argparse
 import base64
 import http.server
@@ -22,7 +24,7 @@ import time
 
 CLASSIC = {"P256": "secp256r1", "P384": "secp384r1", "P521": "secp521r1", "X25519": "X25519"}
 HYBRID = [((17, 5, 1), {"X25519MLKEM768": "X25519MLKEM768"}),
-          ((21, 1), {"P256rMLKEM768": "SecP256r1MLKEM768", "P384rMLKEM1024": "SecP384r1MLKEM1024"})]
+          ((21, 1), {"P256MLKEM768": "SecP256r1MLKEM768", "P384MLKEM1024": "SecP384r1MLKEM1024"})]   # as a live 21.1.0.4 reports them
 NGINX_NAMES = {"X25519": "X25519", "secp256r1": "prime256v1", "secp384r1": "secp384r1",
                "X25519MLKEM768": "0x11ec", "SecP256r1MLKEM768": "0x11eb", "SecP384r1MLKEM1024": "0x11ed"}
 KNOWN = {"ltm/cipher/rule": {"cipher", "dhGroups", "signatureAlgorithms", "description"},
@@ -31,7 +33,7 @@ KNOWN = {"ltm/cipher/rule": {"cipher", "dhGroups", "signatureAlgorithms", "descr
          "ltm/profile/server-ssl": {"defaultsFrom", "cipherGroup", "ciphers", "tmOptions", "description"},
          "ltm/pool": {"members", "monitor", "description"},
          "ltm/virtual": {"destination", "mask", "ipProtocol", "pool", "sourceAddressTranslation", "vlansDisabled",
-                         "vlansEnabled", "profiles", "description"}}
+                         "vlansEnabled", "profiles", "description", "translateAddress", "translatePort"}}
 LABEL = {"ltm/cipher/rule": "Cipher Rule", "ltm/cipher/group": "Cipher Group", "ltm/profile/client-ssl": "ClientSSL Profile",
          "ltm/profile/server-ssl": "ServerSSL Profile", "ltm/pool": "Pool", "ltm/virtual": "Virtual Server"}
 
@@ -130,6 +132,10 @@ class BigIp:
             if full in table:
                 raise RestError(409, "01020066:3: The requested %s (%s) already exists in partition Common." % (LABEL[kind], full))
             new = {k: v for k, v in body.items() if k not in ("name", "partition")}
+            if kind == "ltm/virtual":
+                wildcard = new.get("destination", "").startswith("/Common/0.0.0.0:")
+                for k in ("translateAddress", "translatePort"):
+                    new[k] = "disabled" if wildcard else new.get(k, "enabled")
         elif method == "PATCH":
             if full not in table:
                 raise RestError(404, "01020036:3: The requested %s (%s) was not found." % (LABEL[kind], full))
@@ -155,22 +161,26 @@ class BigIp:
         rule = self.obj["ltm/cipher/rule"][self.obj["ltm/cipher/group"][prof["cipherGroup"]]["allow"][0]["name"]]
         return ":".join(self.groups[g] for g in rule["dhGroups"].split(":") if g in self.groups)
 
+    def forwards(self):
+        vs = next(iter(self.obj["ltm/virtual"].values()), None)
+        return bool(vs) and vs.get("translateAddress") == "enabled"
+
     def data_plane(self):
-        groups = self.rule_groups("clientside")
-        if not groups or groups == self.running:
+        groups, answer = self.rule_groups("clientside"), ["-www"] if self.forwards() else []
+        if not groups or (groups, answer) == self.running:
             return
         if self.proc:
             self.proc.kill()
             self.proc.wait()
-        self.proc = subprocess.Popen([self.a.openssl, "s_server", "-accept", "127.0.0.1:%d" % self.a.inner_port, "-www", "-quiet", "-cert",
-                                      self.a.cert, "-key", self.a.key, "-groups", groups, "-serverpref"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.proc = subprocess.Popen([self.a.openssl, "s_server", "-accept", "127.0.0.1:%d" % self.a.inner_port, "-quiet", "-cert",
+                                      self.a.cert, "-key", self.a.key, "-groups", groups, "-serverpref"] + answer, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             try:
                 socket.create_connection(("127.0.0.1", self.a.inner_port), 0.2).close()
                 break
             except OSError:
                 time.sleep(0.05)
-        self.running = groups
+        self.running = (groups, answer)
 
     def server_side(self):
         """The BIG-IP's own TLS connection to the pool member, then the app server's log line."""
@@ -207,7 +217,8 @@ class BigIp:
                 if not self.proc:
                     client.close()
                     return
-                self.server_side()
+                if self.forwards():
+                    self.server_side()
                 inner = socket.create_connection(("127.0.0.1", self.a.inner_port), 5)
             threading.Thread(target=pipe, args=(inner, client), daemon=True).start()
             pipe(client, inner)

@@ -58,6 +58,7 @@ def survey(name, questions):
 Q_ORG = q("pqc_org_name", "Organization name on the report", "Shown in report titles and certificates.", "text", default="Agency")
 Q_PROFILE = q("pqc_profile", "Profile", "nist = ML-KEM-768 / ML-DSA-65, cnsa2 = ML-DSA-87 identity and CNSA 2.0 gate", "multiplechoice", ["nist", "cnsa2"], "nist")
 Q_MODE = q("pqc_remediation_mode", "Remediation mode", "apply = change the systems, check = only show the plan", "multiplechoice", ["apply", "check"], "apply")
+Q_FRESH = q("pqc_start_fresh", "Start from the old (non-PQC) state?", "true = reset the lab machine first, so every run goes from before to after. Ignored in check mode.", "multiplechoice", ["true", "false"], "true")
 Q_TPA = q("pqc_tpa_upload", "Upload CBOMs to Red Hat Trusted Profile Analyzer?", "Needs the PQC Lab - TPA credential; otherwise the job prints manual upload steps.", "multiplechoice", ["false", "true"], "false")
 Q_FIPS_ONLY = q("pqc_fips_enforce_hybrid_only", "FIPS host: accept ONLY hybrid PQ key exchange?", "Custom subpolicy; refused when AAP itself cannot negotiate a FIPS hybrid.", "multiplechoice", ["false", "true"], "false")
 Q_STRICT = q("pqc_verify_strict", "Fail the job when a proof fails?", "Off by default so the report always gets written.", "multiplechoice", ["false", "true"], "false")
@@ -137,14 +138,16 @@ def workflows():
         ]})
     for key, label, extra, scanners in PLATFORMS:
         name = "PQC | E2E | %s" % label
-        qs = [Q_ORG, q_scanner(scanners), Q_MODE, Q_PROFILE] + ([Q_FIPS_ONLY] if key == "fips" else []) + [Q_TPA, Q_STRICT]
+        qs = [Q_ORG, Q_FRESH, q_scanner(scanners), Q_MODE, Q_PROFILE] + ([Q_FIPS_ONLY] if key == "fips" else []) + [Q_TPA, Q_STRICT]
         p = "PQC | %s | " % label
         out.append({
             "name": name, "organization": ORG, "inventory": INVENTORY,
-            "description": "%s end to end: preflight, discover, scan, remediate, verify, report + CBOM" % label,
+            "description": "%s end to end: reset to the old state, preflight, discover, scan, remediate, verify, report + CBOM" % label,
+            "extra_vars": {"pqc_prepare": key},
             "survey_enabled": True, "survey_spec": survey(name, qs), "allow_simultaneous": False,
             "destroy_current_nodes": True,
             "workflow_nodes": [
+                node("fresh", "PQC | Lab | 9 Reset to before", success=["preflight"]),
                 node("preflight", p + "1 Preflight", success=["discover"]),
                 node("discover", p + "2 Discover", success=["scan"]),
                 node("scan", p + "3 Scan", success=["remediate"]),

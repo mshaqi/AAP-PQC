@@ -47,7 +47,7 @@ def aap_inventory(work):
     inv = os.path.join(work, "inventory")
     os.makedirs(inv)
     os.symlink(os.path.join(PB, "group_vars"), os.path.join(inv, "group_vars"))
-    yaml.safe_dump({"all": {"hosts": hosts, "children": groups}}, open(os.path.join(inv, "hosts.yml"), "w"))
+    yaml.safe_dump({"all": {"hosts": hosts, "children": groups, "vars": doc["controller_inventories"][0]["variables"]}}, open(os.path.join(inv, "hosts.yml"), "w"))
     return inv
 
 
@@ -143,6 +143,8 @@ def main():
     def e2e(run, **more):
         """PQC | E2E | Network, node by node; returns {phase: rc} and stops where the workflow would."""
         res = {}
+        rc, out = play("lab_90_reset", run, pqc_prepare="network", **more)   # the workflow's first node
+        check(rc == 0, "run %s starts with the reset node: %s" % (run, (re.search(r"(NOTHING TO RESET|RESET): [^\"'\n]*", out) or [tail(out)])[0]))
         for ph in ("pqc_10_preflight", "pqc_20_discover", "pqc_30_scan", "pqc_40_remediate", "pqc_50_verify", "pqc_60_report"):
             rc, out = play(ph, run, pqc_platform="network", pqc_scanner="cbomkit", **more)
             res[ph] = rc
@@ -188,24 +190,57 @@ def main():
         e2e(12)
         b, a, p = ev(12, "before.summary"), ev(12, "after.summary"), proofs(12)
         check(b.get("score") == 50 and a.get("score") == 100, "before %s%%, after %s%%" % (b.get("score"), a.get("score")))
+        e2e(13)
+        b, a = ev(13, "before.summary"), ev(13, "after.summary")
+        check(b.get("score") == 50 and a.get("score") == 100, "the same workflow a second time: before %s%%, after %s%% again" % (b.get("score"), a.get("score")))
+        e2e(14, pqc_start_fresh="false")
+        b, a = ev(14, "before.summary"), ev(14, "after.summary")
+        check(b.get("score") == 100 and a.get("score") == 100, "a third time, keeping the machine as it is: before %s%%, after %s%%" % (b.get("score"), a.get("score")))
+
+        def writes():
+            return sum(1 for ln in open(journal) if not ln.startswith("GET"))
+
+        n = writes()
+        rc, out = play("lab_90_reset", 15, pqc_prepare="network", pqc_lab_inventory=False)
+        check(rc == 0 and writes() == n and "not marked as the lab" in out, "on an inventory that is not the lab, a workflow never resets a machine")
+        rc, out = play("lab_90_reset", 15, pqc_prepare="windows")
+        check(rc == 0 and writes() == n, "resetting another platform leaves the BIG-IP alone")
+        rc, out = play("lab_90_reset", "", pqc_prepare="network", pqc_lab_inventory=False)
+        check(rc == 0 and writes() > n, "the reset job launched alone always resets")
         check(p.get("server-side") == "pass", "the app server's log proves the hybrid server side")
         page = "%s/www/reports/wf12/network/index.html" % work
         html = open(page).read() if os.path.exists(page) else ""
         check(all(t in html for t in (">50<small>", ">100<small>", "BIG-IP to the app server", "FIPS 140-3", ">Fixed<")) and "Undefined" not in html,
               "report page: 50%% to 100%%, both hops, FIPS section (%d bytes)" % len(html))
 
+        print("\n[2b] A virtual server from an older kit: address translation off, no request reaches the app (seen live)")
+        rest = ["curl", "-ks", "--noproxy", "*", "-u", "admin:" + PASSWORD, "-H", "Content-Type: application/json", "-X", "PATCH", "-d",
+                '{"translateAddress": "disabled", "translatePort": "disabled"}', "https://%s:%d/mgmt/tm/ltm/virtual/~Common~pqc_vs" % (ADDR["bigip"], ports["mgmt"])]
+        subprocess.run(rest, check=True, capture_output=True)
+        e2e(16, pqc_start_fresh="false")
+        b, a, pf = ev(16, "before.summary"), ev(16, "after.summary"), {x["check"]: x["status"] for x in ev(16, "preflight") or []}
+        traffic = next((c for c in b.get("checks", []) if c["id"] == "traffic"), {})
+        check(pf.get("Requests reach the app through the BIG-IP") == "WARN" and traffic.get("detail") == "HTTP 000 (address translation is off)",
+              "preflight warns and the report says why: %s" % traffic.get("detail"))
+        check(a.get("score") == 100 and proofs(16).get("traffic") == "pass", "remediate repairs it without a reset: after %s%%" % a.get("score"))
+        subprocess.run(rest, check=True, capture_output=True)
+        e2e(17)
+        check(ev(17, "before.summary").get("score") == 50 and ev(17, "after.summary").get("score") == 100, "with the reset: 50% to 100%")
+
         print("\n[3] BIG-IP 21.1.0: NIST-curve hybrids too; check mode changes nothing")
-        bigip("21.1.0")
+        bigip("21.1.0.4")
         rc, out = play("lab_20_prepare_targets", 1, pqc_prepare="network")
         check(rc == 0, "before state%s" % ("" if rc == 0 else tail(out)))
-        writes = sum(1 for ln in open(journal) if not ln.startswith("GET"))
+        n = writes()
         e2e(20, pqc_remediation_mode="check")
         page = "%s/www/reports/wf20/network/index.html" % work
-        check(writes == sum(1 for ln in open(journal) if not ln.startswith("GET")) and ev(20, "remediate").get("accepted") == []
+        check(writes() == n and ev(20, "remediate").get("accepted") == []
               and ev(20, "after.summary").get("score") == ev(20, "before.summary").get("score")
               and os.path.exists(page) and "nothing was changed" in open(page).read(), "check mode: the plan and a report, nothing written to the BIG-IP")
         e2e(21)
-        a, p = ev(21, "after.summary"), proofs(21)
+        b, a, p = ev(21, "before.summary"), ev(21, "after.summary"), proofs(21)
+        check(b.get("score") == 50 and ev(21, "remediate").get("accepted", [])[-1:] == ["X25519MLKEM768:P256MLKEM768:P384MLKEM1024:P256:X25519:P384"],
+              "before %s%%; the cipher rule ends up like the live 21.1.0.4" % b.get("score"))
         check(a.get("score") == 100 and p.get("vip-nist-hybrid") == "pass", "after %s%%, FIPS-style clients get a NIST-curve hybrid: %s" % (a.get("score"), p.get("vip-nist-hybrid")))
 
         print("\n[4] What a new BIG-IP can get wrong")

@@ -41,7 +41,9 @@ controller_workflows:
   - name: PQC | E2E | RHEL
     organization: Default
     inventory: PQC Lab
-    description: 'RHEL end to end: preflight, discover, scan, remediate, verify, report + CBOM'
+    description: 'RHEL end to end: reset to the old state, preflight, discover, scan, remediate, verify, report + CBOM'
+    extra_vars:
+      pqc_prepare: rhel
     survey_enabled: true
     survey_spec:
       name: PQC | E2E | RHEL
@@ -53,6 +55,15 @@ controller_workflows:
           type: text
           variable: pqc_org_name
           default: Agency
+        - question_name: Start from the old (non-PQC) state?
+          question_description: true = reset the lab machine first, so every run goes from before to after. Ignored in check mode.
+          required: true
+          type: multiplechoice
+          variable: pqc_start_fresh
+          choices:
+            - 'true'
+            - 'false'
+          default: 'true'
         - question_name: Scanner
           question_description: native = AAP only; cbomkit = + CBOMkit-theia; sonar = + Sonar cryptography; all = everything
           required: true
@@ -103,6 +114,16 @@ controller_workflows:
     allow_simultaneous: false
     destroy_current_nodes: true
     workflow_nodes:
+      - identifier: fresh
+        unified_job_template:
+          name: PQC | Lab | 9 Reset to before
+          type: job_template
+          organization:
+            name: Default
+        related:
+          success_nodes:
+            - identifier: preflight
+          always_nodes: []
       - identifier: preflight
         unified_job_template:
           name: PQC | RHEL | 1 Preflight
@@ -165,7 +186,9 @@ controller_workflows:
   - name: PQC | E2E | RHEL FIPS+PIV
     organization: Default
     inventory: PQC Lab
-    description: 'RHEL FIPS+PIV end to end: preflight, discover, scan, remediate, verify, report + CBOM'
+    description: 'RHEL FIPS+PIV end to end: reset to the old state, preflight, discover, scan, remediate, verify, report + CBOM'
+    extra_vars:
+      pqc_prepare: fips
     survey_enabled: true
     survey_spec:
       name: PQC | E2E | RHEL FIPS+PIV
@@ -177,6 +200,15 @@ controller_workflows:
           type: text
           variable: pqc_org_name
           default: Agency
+        - question_name: Start from the old (non-PQC) state?
+          question_description: true = reset the lab machine first, so every run goes from before to after. Ignored in check mode.
+          required: true
+          type: multiplechoice
+          variable: pqc_start_fresh
+          choices:
+            - 'true'
+            - 'false'
+          default: 'true'
         - question_name: Scanner
           question_description: native = AAP only; cbomkit = + CBOMkit-theia; sonar = + Sonar cryptography; all = everything
           required: true
@@ -236,6 +268,16 @@ controller_workflows:
     allow_simultaneous: false
     destroy_current_nodes: true
     workflow_nodes:
+      - identifier: fresh
+        unified_job_template:
+          name: PQC | Lab | 9 Reset to before
+          type: job_template
+          organization:
+            name: Default
+        related:
+          success_nodes:
+            - identifier: preflight
+          always_nodes: []
       - identifier: preflight
         unified_job_template:
           name: PQC | RHEL FIPS+PIV | 1 Preflight
@@ -298,7 +340,9 @@ controller_workflows:
   - name: PQC | E2E | Windows
     organization: Default
     inventory: PQC Lab
-    description: 'Windows end to end: preflight, discover, scan, remediate, verify, report + CBOM'
+    description: 'Windows end to end: reset to the old state, preflight, discover, scan, remediate, verify, report + CBOM'
+    extra_vars:
+      pqc_prepare: windows
     survey_enabled: true
     survey_spec:
       name: PQC | E2E | Windows
@@ -310,6 +354,15 @@ controller_workflows:
           type: text
           variable: pqc_org_name
           default: Agency
+        - question_name: Start from the old (non-PQC) state?
+          question_description: true = reset the lab machine first, so every run goes from before to after. Ignored in check mode.
+          required: true
+          type: multiplechoice
+          variable: pqc_start_fresh
+          choices:
+            - 'true'
+            - 'false'
+          default: 'true'
         - question_name: Scanner
           question_description: native = AAP only; cbomkit = + CBOMkit-theia; sonar = + Sonar cryptography; all = everything
           required: true
@@ -358,6 +411,16 @@ controller_workflows:
     allow_simultaneous: false
     destroy_current_nodes: true
     workflow_nodes:
+      - identifier: fresh
+        unified_job_template:
+          name: PQC | Lab | 9 Reset to before
+          type: job_template
+          organization:
+            name: Default
+        related:
+          success_nodes:
+            - identifier: preflight
+          always_nodes: []
       - identifier: preflight
         unified_job_template:
           name: PQC | Windows | 1 Preflight
@@ -420,7 +483,9 @@ controller_workflows:
   - name: PQC | E2E | Network
     organization: Default
     inventory: PQC Lab
-    description: 'Network end to end: preflight, discover, scan, remediate, verify, report + CBOM'
+    description: 'Network end to end: reset to the old state, preflight, discover, scan, remediate, verify, report + CBOM'
+    extra_vars:
+      pqc_prepare: network
     survey_enabled: true
     survey_spec:
       name: PQC | E2E | Network
@@ -432,6 +497,15 @@ controller_workflows:
           type: text
           variable: pqc_org_name
           default: Agency
+        - question_name: Start from the old (non-PQC) state?
+          question_description: true = reset the lab machine first, so every run goes from before to after. Ignored in check mode.
+          required: true
+          type: multiplechoice
+          variable: pqc_start_fresh
+          choices:
+            - 'true'
+            - 'false'
+          default: 'true'
         - question_name: Scanner
           question_description: native = AAP only; cbomkit = + CBOMkit-theia; sonar = + Sonar cryptography; all = everything
           required: true
@@ -480,6 +554,16 @@ controller_workflows:
     allow_simultaneous: false
     destroy_current_nodes: true
     workflow_nodes:
+      - identifier: fresh
+        unified_job_template:
+          name: PQC | Lab | 9 Reset to before
+          type: job_template
+          organization:
+            name: Default
+        related:
+          success_nodes:
+            - identifier: preflight
+          always_nodes: []
       - identifier: preflight
         unified_job_template:
           name: PQC | Network | 1 Preflight

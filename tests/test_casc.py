@@ -58,6 +58,11 @@ def module_options(name):
     return opts, doc
 
 
+def w_platforms(w, jts):
+    """The platforms the nodes of a workflow work on (its first node, the reset, takes it from the workflow)."""
+    return {jts[n["unified_job_template"]["name"]]["extra_vars"]["pqc_platform"] for n in w["workflow_nodes"] if " | Lab | " not in n["unified_job_template"]["name"]}
+
+
 def main():
     print("[casc] generated files are current")
     before = {p: open(p).read() for p in glob.glob(os.path.join(REPO, "casc/vars/[34]0_*.yml"))}
@@ -136,13 +141,18 @@ def main():
         check(good and len(roots) == 1, "workflow %-28s nodes -> job templates, links -> identifiers, one start node" % w["name"])
         if "E2E" in w["name"]:
             order = [n["unified_job_template"]["name"].split(" | ")[-1] for n in w["workflow_nodes"]]
+            check(order.pop(0) == "9 Reset to before" and w["workflow_nodes"][0]["identifier"] in roots
+                  and w["extra_vars"]["pqc_prepare"] in w_platforms(w, jts), "workflow %s first resets its own platform (%s)" % (w["name"], w["extra_vars"]))
             check(order == ["1 Preflight", "2 Discover", "3 Scan", "4 Remediate", "5 Verify", "6 Report"],
                   "workflow %s runs preflight, discover, scan, remediate, verify, report" % w["name"])
             ver = next(n for n in w["workflow_nodes"] if n["identifier"] == "verify")
             check([x["identifier"] for x in ver["related"]["always_nodes"]] == ["report"],
                   "workflow %s writes the report even when verify fails" % w["name"])
-            plat = {jts[n["unified_job_template"]["name"]]["extra_vars"]["pqc_platform"] for n in w["workflow_nodes"]}
+            plat = w_platforms(w, jts)
             check(len(plat) == 1, "workflow %s: every node targets one platform %s" % (w["name"], plat))
+    gv = open(os.path.join(REPO, "playbooks", "group_vars", "all.yml")).read()
+    check(v["controller_inventories"][0]["variables"].get("pqc_lab_inventory") is True and not re.search(r"^pqc_lab_inventory:", gv, re.M),
+          "the lab inventory allows the automatic reset, and group_vars does not override it")
     check(len(v["controller_workflows"]) == 5, "5 workflows (bootstrap + 4 end-to-end)")
 
     print("[casc] surveys")

@@ -105,14 +105,14 @@ def main():
 
     def facts(**kw):   # preflight includes bigip_facts.yml; run that first, like Ansible would
         return run_set_facts("tasks/network/bigip_facts.yml", dict(base_vars(), pqc_bigip_raw=bigip_raw(**kw)))["pqc_bigip"]
-    pf = run_set_facts("tasks/network/preflight.yml", dict(base_vars(), pqc_bigip=facts(), pqc_pf_backend={"stdout": "200"}))
+    pf = run_set_facts("tasks/network/preflight.yml", dict(base_vars(), pqc_bigip=facts(), pqc_pf_backend={"stdout": "200"}, pqc_pf_through={"stdout": "200"}))
     rows = {r["check"]: r["status"] for r in pf["pqc_preflight"]}
-    check(all(x == "PASS" for x in rows.values()) and len(rows) == 4, "17.5.1.2 ready, app answers: %s" % rows)
+    check(all(x == "PASS" for x in rows.values()) and len(rows) == 5, "17.5.1.2 ready, app answers: %s" % rows)
     check("NIST-curve hybrids need 21.1" in pf["pqc_preflight"][1]["detail"], "17.5.1.2 detail says NIST hybrids need 21.1")
-    old = run_set_facts("tasks/network/preflight.yml", dict(base_vars(), pqc_bigip=facts(version="17.1.3"), pqc_pf_backend={"stdout": "000"}))
+    old = run_set_facts("tasks/network/preflight.yml", dict(base_vars(), pqc_bigip=facts(version="17.1.3"), pqc_pf_backend={"stdout": "000"}, pqc_pf_through={"stdout": "000"}))
     st = [r["status"] for r in old["pqc_preflight"]]
-    check(st[1] == "FAIL" and st[3] == "FAIL", "17.1.3 and a dead app server fail: %s" % st)
-    new = run_set_facts("tasks/network/preflight.yml", dict(base_vars(), pqc_bigip=facts(version="21.1.0"), pqc_pf_backend={"stdout": "200"}))
+    check(st[1] == "FAIL" and st[3] == "FAIL" and st[4] == "WARN", "17.1.3 and a dead app server fail: %s" % st)
+    new = run_set_facts("tasks/network/preflight.yml", dict(base_vars(), pqc_bigip=facts(version="21.1.0"), pqc_pf_backend={"stdout": "200"}, pqc_pf_through={"stdout": "200"}))
     check("also NIST-curve hybrids" in new["pqc_preflight"][1]["detail"], "21.1.0 detail: also NIST-curve hybrids")
 
     print("[bigip] tasks/network/backend_facts.yml (nginx $ssl_curve on the app server)")

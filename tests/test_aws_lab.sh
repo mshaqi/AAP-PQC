@@ -167,9 +167,10 @@ out="$(MYIP=198.18.0.5 lab check)"
 check "check flags a new CloudShell IP"                      'grep -q "\[FAIL\] Security group allows this shell" <<<"$out"'
 out="$(MYIP=198.18.0.5 lab run rhel)"
 check "run follows the new IP, then launches E2E RHEL"       'grep -q "this shell.s public IP changed" <<<"$out" && grep -q "RESULT successful" <<<"$out" && grep -q "https://198.51.100.10/execution/jobs/workflow/101/output" <<<"$out"'
+check "run sends the survey's default answers"               '[ "$(remote "json.loads(s[\"launched\"][-1][\"data\"])[\"extra_vars\"]")" = "{'"'pqc_org_name': 'Agency', 'pqc_scanner': 'all'"'}" ]'
 check "run used the workflow launch endpoint"                '[ "$(remote "s[\"launched\"][-1][\"path\"]")" = /workflow_job_templates/7/launch/ ]'
 out="$(MYIP=198.18.0.5 lab run fips '{"pqc_scanner": "native"}')"
-check "run passes extra vars to the launch"                  '[ "$(remote "s[\"launched\"][-1][\"data\"]")" = "{\"extra_vars\": {\"pqc_scanner\": \"native\"}}" ]'
+check "run: your answers replace the defaults"               '[ "$(remote "json.loads(s[\"launched\"][-1][\"data\"])[\"extra_vars\"]")" = "{'"'pqc_org_name': 'Agency', 'pqc_scanner': 'native'"'}" ]'
 out="$(MYIP=198.18.0.5 lab myip 198.18.9.9)"
 check "myip updates the browser rule"                        '[ "$(aws_state "s[\"stacks\"][\"aap-pqc-lab\"][\"params\"][\"BrowserCidr\"]")" = 198.18.9.9/32 ]'
 out="$(MYIP=198.18.0.5 lab secrets)"

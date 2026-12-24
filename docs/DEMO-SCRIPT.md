@@ -1,7 +1,7 @@
 # Demo script (20 minutes, four platforms)
 
-Before the audience joins: `./aws/aap-pqc-lab.sh check` shows `RESULT: READY`, and
-`./aws/aap-pqc-lab.sh run reset` has put every platform back in its "before" state. Open three tabs:
+Before the audience joins: `./aws/aap-pqc-lab.sh check` shows `RESULT: READY`. Every workflow first puts its own platform
+back in the old state, so you can run it as often as you like. Open three tabs:
 AAP (Automation Execution > Templates), the reports index (`https://<tools IP>/reports/`), and SonarQube.
 
 ## 1. The problem and the inventory (3 min)
@@ -73,4 +73,4 @@ security panel in developer tools: X25519MLKEM768.
 Show `https://<tools IP>/reports/`: one row per run, readiness before → after, proofs, scanners.
 Offer: run the same workflows in `check` mode against a customer test environment first.
 
-Reset afterwards: `./aws/aap-pqc-lab.sh run reset`.
+To leave every machine in the old state: `./aws/aap-pqc-lab.sh run reset`.

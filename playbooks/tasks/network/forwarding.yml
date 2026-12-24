@@ -1,0 +1,16 @@
+---
+# Make the virtual server send requests on to the pool. A virtual server that listens on 0.0.0.0 starts with address
+# translation off, and the create request cannot turn it on (F5 bug ID 639049). Clients then finish their TLS handshake
+# but get no answer (HTTP 000), because the request leaves with the BIG-IP's own address as its destination.
+- name: "BIG-IP | requests go to the pool member (address and port translation on)"
+  ansible.builtin.uri:
+    url: "{{ pqc_bigip_api }}/ltm/virtual/~Common~{{ pqc_bigip_names.virtual }}"
+    method: PATCH
+    url_username: "{{ pqc_bigip_user }}"
+    url_password: "{{ pqc_bigip_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body: {translateAddress: enabled, translatePort: enabled}
+    status_code: [200]
+  changed_when: true

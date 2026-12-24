@@ -12,6 +12,14 @@
   failed_when: false
   delegate_to: "{{ pqc_tools_host }}"
 
+- name: Preflight | a request reaches the app through the BIG-IP
+  ansible.builtin.command: >-
+    curl -sk --max-time 10 -o /dev/null -w '%{http_code}' https://{{ pqc_address }}:{{ pqc_bigip_vip_port }}/
+  register: pqc_pf_through
+  changed_when: false
+  failed_when: false
+  delegate_to: "{{ pqc_tools_host }}"
+
 - name: Preflight | results
   ansible.builtin.set_fact:
     pqc_preflight:
@@ -37,3 +45,8 @@
         status: "{{ 'PASS' if (pqc_pf_backend.stdout | default('')) is match('^[23]') else 'FAIL' }}"
         detail: "https://{{ hostvars[pqc_bigip_backend].ansible_host }}:{{ pqc_bigip_backend_port }}/ -> HTTP {{ pqc_pf_backend.stdout | default('none') }}"
         fix: "Run 'PQC | Lab | 2 Prepare targets' (sets up nginx on rhel10)."
+      - host: "{{ inventory_hostname }}"
+        check: "Requests reach the app through the BIG-IP"
+        status: "{{ 'PASS' if (pqc_pf_through.stdout | default('')) is match('^[23]') else 'WARN' }}"
+        detail: "https://{{ pqc_address }}:{{ pqc_bigip_vip_port }}/ -> HTTP {{ pqc_pf_through.stdout | default('none') }}, address translation {{ pqc_bigip.virtual.translate_address }}"
+        fix: "Run 'PQC | Lab | 9 Reset to before' for the network platform. Remediate repairs it too."
